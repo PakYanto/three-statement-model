@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual envs
+.venv/
+venv/
+env/
+ENV/
+
+# Test / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend
+node_modules/
+.next/
+.turbo/
+out/
+
+# Local config / secrets
+.env
+.env.local
+.env.*.local
+*.local
+
+# Build artifacts (financial model outputs — private)
+backend/artifacts/
+backend/jobs.sqlite3
+backend/jobs.sqlite3-journal
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+frontend/.git/
