@@ -329,15 +329,19 @@ function WorkspaceLoadingState({ ticker }: { ticker: string }) {
 export function WorkspaceClient() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const [state, setState] = useState<State>(initialState)
+  const queryTicker = (searchParams.get("ticker") ?? "").trim().toUpperCase()
+  const queryYears = Math.max(1, Math.min(10, Number(searchParams.get("years") ?? "5") || 5))
+  const [state, setState] = useState<State>(() => ({
+    ...initialState,
+    ticker: queryTicker,
+    years: queryYears,
+  }))
   const [traceOpen, setTraceOpen] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [touched, setTouched] = useState({ ticker: false, years: false })
   const eventSourceRef = useRef<EventSource | null>(null)
   const autostartAttemptedRef = useRef(false)
 
-  const queryTicker = (searchParams.get("ticker") ?? "").trim().toUpperCase()
-  const queryYears = Math.max(1, Math.min(10, Number(searchParams.get("years") ?? "5") || 5))
   const autostart = searchParams.get("autostart") === "1"
   const agentViews = useMemo(() => deriveAgentViews(state.events), [state.events])
   const normalizedTicker = state.ticker.trim().toUpperCase()
@@ -354,10 +358,6 @@ export function WorkspaceClient() {
   const yearsError = touched.years && !yearsValid ? "Forecast horizon must stay between 1 and 10 years." : null
   useEffect(() => () => { eventSourceRef.current?.close() }, [])
 
-  useEffect(() => {
-    if (state.jobId || state.status !== "idle") return
-    setState((current) => current.ticker === (queryTicker || current.ticker) && current.years === (queryYears || current.years) ? current : { ...current, ticker: queryTicker || current.ticker, years: queryYears || current.years })
-  }, [queryTicker, queryYears, state.jobId, state.status])
 
   const loadModelData = useCallback(async (jobId: string, version?: string, options?: { silentToast?: boolean; mode?: "default" | "version" }) => {
     setState((current) => ({ ...current, modelLoading: true, versionLoading: options?.mode === "version" }))
