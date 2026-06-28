@@ -18,6 +18,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import os
+
 logger = logging.getLogger(__name__)
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -48,6 +50,12 @@ DEV_CORS_ORIGINS = [
     "http://127.0.0.1:3003",
     "http://localhost:3003",
 ]
+
+# Read production URL from environment variable
+FRONTEND_URL = os.getenv("FRONTEND_URL")
+if FRONTEND_URL:
+    origins = [url.strip() for url in FRONTEND_URL.split(",") if url.strip()]
+    DEV_CORS_ORIGINS.extend(origins)
 
 app.add_middleware(
     CORSMiddleware,
