@@ -92,7 +92,8 @@ class Orchestrator(Agent):
         elapsed_ms = int((time.monotonic() - started) * 1000)
 
         # Aggregate the verdict and per-agent reasoning for the UI.
-        verdict = qc_result.get("verdict", "REVISE")
+        verdict = qc_result.get("verdict", "CRITICAL_ISSUES")
+        model_status = qc_result.get("model_status") or ("completed" if verdict == "PASS" else "completed_with_critical_issues")
         summary = await self.reason(
             f"Ticker {ctx.ticker}. Verdict {verdict}. "
             f"QC rationale: {qc_result.get('rationale', '')}. "
@@ -111,8 +112,9 @@ class Orchestrator(Agent):
         self.emit(
             "orchestrator.completed",
             {
-                "status": "completed" if verdict == "PASS" else "needs_review",
+                "status": model_status,
                 "verdict": verdict,
+                "critical_issue_count": qc_result.get("critical_issue_count", 0),
                 "elapsed_ms": elapsed_ms,
                 "agents": ["data", "modeling", "qc"],
             },
@@ -120,6 +122,7 @@ class Orchestrator(Agent):
 
         return {
             "verdict": verdict,
+            "status": model_status,
             "checks": qc_result.get("checks", {}),
             "model_json": modeling_result.get("model_json"),
             "model_xlsx": modeling_result.get("model_xlsx"),

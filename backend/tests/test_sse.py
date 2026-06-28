@@ -31,7 +31,7 @@ def _wait_for_terminal(store: JobStore, job_id: str, timeout: float = 30.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         job = store.get(job_id)
-        if job is None or job.status in {"completed", "needs_review", "failed"}:
+        if job is None or job.status in {"completed", "completed_with_critical_issues", "needs_review", "failed"}:
             return job
         time.sleep(0.1)
     return store.get(job_id)
@@ -87,7 +87,7 @@ def test_post_jobs_returns_202_and_runs_in_background(monkeypatch, tmp_path):
     # Poll the job record until the background task lands it in completed state.
     final = _wait_for_terminal(store, payload["job_id"], timeout=10.0)
     assert final is not None, "background build never completed"
-    assert final.status in {"completed", "needs_review"}
+    assert final.status in {"completed", "completed_with_critical_issues", "needs_review"}
     assert final.model_xlsx and Path(final.model_xlsx).exists()
 
 
@@ -101,8 +101,8 @@ def test_legacy_build_endpoint_blocks_until_terminal(monkeypatch, tmp_path):
     response = client.post("/api/models/build", json={"ticker": "AAPL", "years": 5, "scenario": "base"})
     assert response.status_code == 200
     body = response.json()
-    assert body["status"] in {"completed", "needs_review"}
-    assert body["qc_report"]["verdict"] in {"PASS", "REVISE"}
+    assert body["status"] in {"completed", "completed_with_critical_issues", "needs_review"}
+    assert body["qc_report"]["verdict"] in {"PASS", "CRITICAL_ISSUES"}
 
 
 def _parse_sse_chunks(text: str) -> list[dict]:

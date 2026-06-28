@@ -1,0 +1,22 @@
+﻿# ThreeStatement Auto
+
+ThreeStatement Auto builds historical three-statement model workbooks from SEC EDGAR companyfacts data.
+
+## Primary pages
+
+- /: Build a model by ticker and fiscal-year horizon.
+
+## Data and model posture
+
+- Source: SEC EDGAR companyfacts XBRL.
+- Default status: historical screen only.
+- Market data and consensus are not connected unless explicitly shown.
+- Outputs separate calculation integrity from decision readiness.
+
+## API endpoints
+
+- POST /jobs: create an asynchronous model build job.
+- GET /jobs/{job_id}: inspect job status and events.
+- GET /jobs/{job_id}/stream: stream job events over SSE.
+- GET /api/models/{job_id}: retrieve model JSON.
+- GET /api/models/{job_id}/download: download XLSX workbook.

@@ -2,6 +2,9 @@
 
 import { useEffect, useMemo, useRef } from 'react'
 
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+
 export type JobEvent = {
   id: number
   event: string
@@ -21,107 +24,112 @@ type Step = {
   label: string
   detail: (event: JobEvent) => string | null
   match: (eventName: string) => boolean
-  terminal: boolean
 }
 
 const STEPS: Step[] = [
   {
     key: 'queued',
-    label: 'Queued',
-    detail: (e) =>
-      typeof e.payload.ticker === 'string'
-        ? `${e.payload.ticker} · ${e.payload.years ?? '?'}y · ${e.payload.scenario ?? 'base'}`
-        : null,
+    label: 'Queued for build',
+    detail: (e) => typeof e.payload.ticker === 'string' ? `${e.payload.ticker} | ${e.payload.years ?? '?'}y | ${e.payload.scenario ?? 'base'}` : null,
     match: (n) => n === 'queued',
-    terminal: false,
   },
   {
     key: 'orchestrator.started',
-    label: 'Orchestrator kicked off',
-    detail: () => 'Created deterministic data → model → QC workflow',
+    label: 'Run started',
+    detail: () => 'Started data, model, and QC steps',
     match: (n) => n === 'orchestrator.started',
-    terminal: false,
   },
   {
     key: 'data_worker.started',
-    label: 'Fetching EDGAR facts',
-    detail: () => 'Calling data.sec.gov XBRL API',
+    label: 'Reading SEC companyfacts',
+    detail: () => 'Looking for annual XBRL facts for this ticker',
     match: (n) => n === 'data_worker.started',
-    terminal: false,
   },
   {
     key: 'data_worker.completed',
-    label: 'EDGAR facts loaded',
+    label: 'Filing data loaded',
     detail: (e) => {
-      const p = e.payload as Record<string, unknown>
-      if (typeof p.company_name === 'string' && typeof p.cik === 'string') {
-        const years = Array.isArray(p.years) ? (p.years as unknown[]).join(', ') : ''
-        return `${p.company_name} (CIK ${p.cik}) · FY ${years}`
-      }
+      const payload = e.payload as Record<string, unknown>
+      const company = typeof payload.company === 'string' ? payload.company : typeof payload.company_name === 'string' ? payload.company_name : null
+      const years = Array.isArray(payload.fiscal_years) ? (payload.fiscal_years as unknown[]).join(', ') : Array.isArray(payload.years) ? (payload.years as unknown[]).join(', ') : ''
+      if (company && typeof payload.cik === 'string') return `${company} (CIK ${payload.cik}) | FY ${years}`
       return null
     },
     match: (n) => n === 'data_worker.completed',
-    terminal: false,
   },
   {
     key: 'modeling_worker.started',
-    label: 'Building linked model',
-    detail: () => 'Building linked three-statement model',
+    label: 'Assembling statements',
+    detail: () => 'Linking income statement, balance sheet, and cash flow',
     match: (n) => n === 'modeling_worker.started',
-    terminal: false,
   },
   {
     key: 'modeling_worker.completed',
-    label: 'Model assembled',
+    label: 'Workbook assembled',
     detail: (e) => {
-      const p = e.payload as Record<string, unknown>
-      if (isObject(p.files)) {
-        return `model.json + ${Object.keys(p.files as Record<string, unknown>).join(', ')} written`
-      }
-      return 'model.json + model.xlsx written'
+      const payload = e.payload as Record<string, unknown>
+      if (isObject(payload.files)) return `model.json + ${Object.keys(payload.files as Record<string, unknown>).join(', ')} written`
+      return 'Model JSON and workbook written'
     },
     match: (n) => n === 'modeling_worker.completed',
-    terminal: false,
   },
   {
     key: 'qc.completed',
-    label: 'QC checks evaluated',
+    label: 'Model checks evaluated',
     detail: (e) => {
-      const p = e.payload as Record<string, unknown>
-      const verdict = typeof p.verdict === 'string' ? p.verdict : 'UNKNOWN'
-      const checks = isObject(p.checks)
-        ? Object.entries(p.checks as Record<string, unknown>)
-            .map(([k, v]) => `${k}${v ? '✓' : '✗'}`)
-            .join(' · ')
-        : ''
-      return checks ? `verdict: ${verdict} · ${checks}` : `verdict: ${verdict}`
+      const payload = e.payload as Record<string, unknown>
+      const verdict = typeof payload.verdict === 'string' ? payload.verdict : 'UNKNOWN'
+      const checks = isObject(payload.checks) ? (payload.checks as Record<string, unknown>) : {}
+      const parts = [
+        typeof payload.calculation_integrity === 'string' ? `calculation: ${payload.calculation_integrity}` : null,
+        typeof payload.decision_readiness === 'string' ? `readiness: ${payload.decision_readiness}` : null,
+        typeof checks.balance_sheet_check_pass === 'boolean' ? `BS: ${checks.balance_sheet_check_pass ? 'PASS' : 'FAIL'}` : null,
+        typeof checks.cash_reconciliation_pass === 'boolean' ? `cash: ${checks.cash_reconciliation_pass ? 'PASS' : 'FAIL'}` : null,
+      ].filter(Boolean).join(' | ')
+      return parts ? `verdict: ${verdict} | ${parts}` : `verdict: ${verdict}`
     },
     match: (n) => n === 'qc.completed',
-    terminal: false,
+  },
+  {
+    key: 'data_worker.failed',
+    label: 'No usable SEC filing history',
+    detail: (e) => typeof e.payload.error === 'string' ? e.payload.error.slice(0, 220) : 'No usable SEC filing history',
+    match: (n) => n === 'data_worker.failed' || n === 'data_agent.crashed',
+  },
+  {
+    key: 'modeling_worker.failed',
+    label: 'Statement build failed',
+    detail: (e) => typeof e.payload.error === 'string' ? e.payload.error.slice(0, 220) : 'Modeling worker failed',
+    match: (n) => n === 'modeling_worker.failed' || n === 'modeling_agent.crashed',
+  },
+  {
+    key: 'qc_worker.failed',
+    label: 'Model checks failed',
+    detail: (e) => typeof e.payload.error === 'string' ? e.payload.error.slice(0, 220) : 'QC worker failed',
+    match: (n) => n === 'qc_worker.failed' || n === 'qc_agent.crashed',
+  },
+  {
+    key: 'orchestrator.failed',
+    label: 'Run failed',
+    detail: (e) => typeof e.payload.error === 'string' ? e.payload.error.slice(0, 220) : 'Run failed',
+    match: (n) => n === 'orchestrator.failed' || n === 'orchestrator.crashed',
   },
   {
     key: 'orchestrator.completed',
-    label: 'Pipeline complete',
-    detail: (e) => {
-      const p = e.payload as Record<string, unknown>
-      if (typeof p.verdict === 'string') return `final verdict: ${p.verdict}`
-      return null
-    },
+    label: 'Run complete',
+    detail: (e) => typeof e.payload.verdict === 'string' ? `verdict: ${e.payload.verdict}` : null,
     match: (n) => n === 'orchestrator.completed',
-    terminal: true,
   },
   {
     key: 'orchestrator.reasoning_completed',
     label: 'Orchestrator executive summary',
     detail: (e) => {
-      const p = e.payload as Record<string, unknown>
-      const summary = typeof p.summary === 'string' ? p.summary : ''
-      return p.mock ? `[mock] ${summary.slice(0, 200)}` : summary.slice(0, 200)
+      const summary = typeof e.payload.summary === 'string' ? e.payload.summary : ''
+      return e.payload.mock ? `[mock] ${summary.slice(0, 200)}` : summary.slice(0, 200)
     },
     match: (n) => n === 'orchestrator.reasoning_completed',
-    terminal: false,
   },
-] 
+]
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -140,9 +148,9 @@ export default function JobTimeline({ events, status, ticker, jobId }: JobTimeli
   const matched = useMemo(() => {
     return STEPS.map((step) => {
       const event = findEventForStep(step, events)
-      const idx = event ? events.findIndex((e) => e.id === event.id) : -1
+      const idx = event ? events.findIndex((entry) => entry.id === event.id) : -1
       const laterEvents = idx >= 0 ? events.slice(idx + 1) : []
-      const nextMatched = laterEvents.find((e) => STEPS.some((s) => s.match(e.event) && s.key !== step.key))
+      const nextMatched = laterEvents.find((entry) => STEPS.some((candidate) => candidate.match(entry.event) && candidate.key !== step.key))
       let state: 'pending' | 'active' | 'done' = 'pending'
       if (event && !nextMatched) state = 'done'
       else if (event) state = 'active'
@@ -151,61 +159,38 @@ export default function JobTimeline({ events, status, ticker, jobId }: JobTimeli
   }, [events])
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-    }
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
   }, [events.length])
 
   return (
-    <div
-      data-testid="job-timeline"
-      className="rounded-2xl border border-white/10 bg-black/30 p-5 font-mono text-[12px] text-zinc-200 backdrop-blur"
-    >
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-[10px] uppercase tracking-[0.22em] text-zinc-500">
-            pipeline
+    <Card data-testid="job-timeline">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base">Pipeline timeline</CardTitle>
+            <CardDescription className="mt-1">{ticker} | {jobId ? jobId.slice(-12) : 'pending dispatch'}</CardDescription>
           </div>
-          <div className="mt-0.5 text-sm font-semibold text-white">
-            {ticker} · {jobId ? jobId.slice(-12) : 'pending dispatch'}
-          </div>
+          <Badge variant="outline">status: {status}</Badge>
         </div>
-        <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] uppercase tracking-wider text-zinc-300">
-          status: {status}
-        </span>
-      </div>
-      <ol
-        ref={scrollRef}
-        className="relative max-h-80 space-y-2.5 overflow-y-auto pr-2"
-      >
-        {matched.map(({ step, event, state }) => {
-          const detail = event ? step.detail(event) : null
-          const dotClass =
-            state === 'done'
-              ? 'bg-emerald-400'
-              : state === 'active'
-                ? 'bg-cyan-400 animate-pulse'
-                : 'bg-zinc-600'
-          return (
-            <li
-              key={step.key}
-              data-state={state}
-              className="flex items-start gap-3 rounded-lg border border-white/5 bg-white/[0.02] p-2.5"
-            >
-              <span className={`mt-1.5 h-2.5 w-2.5 flex-shrink-0 rounded-full ${dotClass}`} />
-              <div className="flex-1">
-                <div className="text-[12.5px] text-zinc-100">{step.label}</div>
-                {detail ? (
-                  <div className="mt-0.5 text-[11px] text-zinc-400">{detail}</div>
-                ) : null}
-              </div>
-              <span className="text-[10px] uppercase tracking-wider text-zinc-500">
-                {state}
-              </span>
-            </li>
-          )
-        })}
-      </ol>
-    </div>
+      </CardHeader>
+      <CardContent>
+        <ol ref={scrollRef} className="flex max-h-96 flex-col gap-3 overflow-y-auto pr-1">
+          {matched.map(({ step, event, state }) => {
+            const detail = event ? step.detail(event) : null
+            return (
+              <li key={step.key} data-state={state} className="rounded-lg border bg-muted/20 p-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-foreground">{step.label}</div>
+                    {detail ? <div className="mt-1 text-sm text-muted-foreground">{detail}</div> : null}
+                  </div>
+                  <Badge variant={state === 'done' ? 'secondary' : state === 'active' ? 'outline' : 'outline'}>{state}</Badge>
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      </CardContent>
+    </Card>
   )
 }

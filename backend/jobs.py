@@ -60,6 +60,29 @@ class JobRecord:
         }
 
 
+@dataclass(frozen=True)
+class ModelVersionRecord:
+    id: int
+    job_id: str
+    version_label: str
+    created_at: str
+    model: dict[str, Any]
+    assumptions: dict[str, Any]
+    summary: dict[str, Any]
+    xlsx_path: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "job_id": self.job_id,
+            "version_label": self.version_label,
+            "created_at": self.created_at,
+            "assumptions": self.assumptions,
+            "summary": self.summary,
+            "xlsx_path": self.xlsx_path,
+        }
+
+
 class JobStore:
     def __init__(self, db_path: Path = DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path)
@@ -99,6 +122,22 @@ class JobStore:
                     event TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES jobs(job_id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS model_versions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL,
+                    version_label TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    model_json TEXT NOT NULL,
+                    assumptions_json TEXT NOT NULL DEFAULT '{}',
+                    summary_json TEXT NOT NULL DEFAULT '{}',
+                    xlsx_path TEXT,
+                    UNIQUE(job_id, version_label),
                     FOREIGN KEY(job_id) REFERENCES jobs(job_id)
                 )
                 """
@@ -190,6 +229,80 @@ class JobStore:
             ).fetchall()
         return [self._row_to_event(row) for row in rows]
 
+
+    def save_model_version(
+        self,
+        job_id: str,
+        *,
+        version_label: str,
+        model: dict[str, Any],
+        assumptions: dict[str, Any] | None = None,
+        summary: dict[str, Any] | None = None,
+        xlsx_path: str | None = None,
+    ) -> ModelVersionRecord:
+        now = utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO model_versions (job_id, version_label, created_at, model_json, assumptions_json, summary_json, xlsx_path)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id, version_label) DO UPDATE SET
+                    created_at = excluded.created_at,
+                    model_json = excluded.model_json,
+                    assumptions_json = excluded.assumptions_json,
+                    summary_json = excluded.summary_json,
+                    xlsx_path = excluded.xlsx_path
+                """,
+                (
+                    job_id,
+                    version_label,
+                    now,
+                    json.dumps(model or {}, default=str),
+                    json.dumps(assumptions or {}, default=str),
+                    json.dumps(summary or {}, default=str),
+                    xlsx_path,
+                ),
+            )
+        record = self.get_model_version(job_id, version_label)
+        if record is None:
+            raise KeyError(f"model version not saved: {job_id}/{version_label}")
+        return record
+
+    def list_model_versions(self, job_id: str) -> list[ModelVersionRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM model_versions WHERE job_id = ? ORDER BY id ASC",
+                (job_id,),
+            ).fetchall()
+        return [self._row_to_model_version(row) for row in rows]
+
+    def get_model_version(self, job_id: str, version_label: str) -> ModelVersionRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM model_versions WHERE job_id = ? AND version_label = ?",
+                (job_id, version_label),
+            ).fetchone()
+        return self._row_to_model_version(row) if row else None
+
+    def latest_model_version(self, job_id: str) -> ModelVersionRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM model_versions WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        return self._row_to_model_version(row) if row else None
+
+    def next_user_version_label(self, job_id: str) -> str:
+        labels = [version.version_label for version in self.list_model_versions(job_id)]
+        nums: list[int] = []
+        for label in labels:
+            if label.startswith("user_adjusted_v"):
+                try:
+                    nums.append(int(label.replace("user_adjusted_v", "")))
+                except ValueError:
+                    pass
+        return f"user_adjusted_v{max(nums, default=0) + 1}"
+
     @staticmethod
     def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -215,6 +328,20 @@ class JobStore:
             error=row["error"],
             checks=json.loads(row["checks_json"] or "{}"),
         )
+
+    @staticmethod
+    def _row_to_model_version(row: sqlite3.Row) -> ModelVersionRecord:
+        return ModelVersionRecord(
+            id=int(row["id"]),
+            job_id=row["job_id"],
+            version_label=row["version_label"],
+            created_at=row["created_at"],
+            model=json.loads(row["model_json"] or "{}"),
+            assumptions=json.loads(row["assumptions_json"] or "{}"),
+            summary=json.loads(row["summary_json"] or "{}"),
+            xlsx_path=row["xlsx_path"],
+        )
+
 
 
 def sse_format(events: Iterable[dict[str, Any]]) -> str:

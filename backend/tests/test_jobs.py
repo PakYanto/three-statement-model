@@ -41,7 +41,7 @@ def test_jobs_endpoint_persists_status_and_sse(monkeypatch, tmp_path):
     job_id = payload["job_id"]
     final = _wait_for_terminal(store, job_id)
     assert final is not None
-    assert final.status in {"completed", "needs_review"}
+    assert final.status in {"completed", "completed_with_critical_issues", "needs_review"}
     assert final.checks["balance_sheet_check_pass"] is True
     assert final.checks["cash_reconciliation_pass"] is True
 

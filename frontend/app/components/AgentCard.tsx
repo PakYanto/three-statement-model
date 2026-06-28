@@ -1,6 +1,9 @@
 'use client'
 
 import { useMemo } from 'react'
+
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import type { JobEvent } from './JobTimeline'
 
 export type AgentId = 'data' | 'modeling' | 'qc' | 'orchestrator'
@@ -21,7 +24,7 @@ export const AGENT_CONFIG: Record<AgentId, AgentConfig> = {
     role: 'Fetches EDGAR XBRL company facts and resolves CIK + fiscal years.',
     model: 'MiniMax-M3 (B AI)',
     accent: 'cyan',
-    icon: '◉',
+    icon: 'D',
   },
   modeling: {
     id: 'modeling',
@@ -29,7 +32,7 @@ export const AGENT_CONFIG: Record<AgentId, AgentConfig> = {
     role: 'Builds linked IS / BS / CFS from historical facts with formulas.',
     model: 'MiniMax-M3 (B AI)',
     accent: 'green',
-    icon: '◐',
+    icon: 'M',
   },
   qc: {
     id: 'qc',
@@ -37,7 +40,7 @@ export const AGENT_CONFIG: Record<AgentId, AgentConfig> = {
     role: 'Runs balance, cash reconciliation, and integrity gates.',
     model: 'MiniMax-M3 (B AI)',
     accent: 'lime',
-    icon: '◑',
+    icon: 'Q',
   },
   orchestrator: {
     id: 'orchestrator',
@@ -45,29 +48,15 @@ export const AGENT_CONFIG: Record<AgentId, AgentConfig> = {
     role: 'Dispatches the pipeline, watches for crashes, surfaces verdicts.',
     model: 'MiniMax-M3 (B AI)',
     accent: 'yellow',
-    icon: '◆',
+    icon: 'O',
   },
 }
 
-const ACCENT_RING: Record<AgentConfig['accent'], string> = {
-  cyan: 'ring-cyan-400/40',
-  green: 'ring-emerald-400/40',
-  lime: 'ring-lime-400/40',
-  yellow: 'ring-yellow-400/40',
-}
-
-const ACCENT_BG: Record<AgentConfig['accent'], string> = {
-  cyan: 'bg-cyan-500/10 text-cyan-200 border-cyan-400/30',
-  green: 'bg-emerald-500/10 text-emerald-200 border-emerald-400/30',
-  lime: 'bg-lime-500/10 text-lime-200 border-lime-400/30',
-  yellow: 'bg-yellow-500/10 text-yellow-200 border-yellow-400/30',
-}
-
-const ACCENT_DOT: Record<AgentConfig['accent'], string> = {
-  cyan: 'bg-cyan-400',
-  green: 'bg-emerald-400',
-  lime: 'bg-lime-400',
-  yellow: 'bg-yellow-400',
+const ACCENT_STYLES: Record<AgentConfig['accent'], string> = {
+  cyan: 'border-cyan-200 bg-cyan-50 text-cyan-800',
+  green: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  lime: 'border-lime-200 bg-lime-50 text-lime-800',
+  yellow: 'border-amber-200 bg-amber-50 text-amber-800',
 }
 
 type AgentCardProps = {
@@ -86,111 +75,78 @@ const STATUS_LABEL: Record<AgentCardProps['status'], string> = {
   error: 'failed',
 }
 
-const STATUS_STYLE: Record<AgentCardProps['status'], string> = {
-  idle: 'bg-white/5 text-zinc-300 border-white/10',
-  active: 'bg-cyan-500/15 text-cyan-100 border-cyan-400/30',
-  done: 'bg-emerald-500/15 text-emerald-100 border-emerald-400/30',
-  error: 'bg-rose-500/15 text-rose-100 border-rose-400/40',
+const STATUS_VARIANT: Record<AgentCardProps['status'], 'outline' | 'secondary' | 'destructive'> = {
+  idle: 'outline',
+  active: 'outline',
+  done: 'secondary',
+  error: 'destructive',
 }
 
 function relativeTime(iso?: string | null): string {
-  if (!iso) return '—'
-  const t = new Date(iso).getTime()
-  if (Number.isNaN(t)) return '—'
-  const ms = Date.now() - t
-  if (ms < 1000) return 'just now'
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s ago`
+  if (!iso) return '-'
+  const time = new Date(iso).getTime()
+  if (Number.isNaN(time)) return '-'
+  const ms = Date.now() - time
+  if (ms < 1_000) return 'just now'
+  if (ms < 60_000) return `${Math.round(ms / 1_000)}s ago`
   if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m ago`
   return new Date(iso).toLocaleTimeString()
 }
 
-export default function AgentCard({
-  config,
-  status,
-  startedAt,
-  completedAt,
-  events,
-  outputSummary,
-}: AgentCardProps) {
-  const accentRing = ACCENT_RING[config.accent]
-  const accentBg = ACCENT_BG[config.accent]
-  const accentDot = ACCENT_DOT[config.accent]
-  const isActive = status === 'active'
+export default function AgentCard({ config, status, startedAt, completedAt, events, outputSummary }: AgentCardProps) {
+  const accentStyle = ACCENT_STYLES[config.accent]
 
   const lastLog = useMemo(() => {
-    if (events.length === 0) return 'waiting for tasks'
+    if (events.length === 0) return 'Waiting for tasks.'
     const last = events[events.length - 1]
-    const eventLabel = last.event.replace(/_/g, ' ').replace(/\./, ' · ')
+    const eventLabel = last.event.replace(/_/g, ' ').replace(/\./g, ' | ')
     const detail = summarizePayload(last)
-    return detail ? `${eventLabel} — ${detail}` : eventLabel
+    return detail ? `${eventLabel} - ${detail}` : eventLabel
   }, [events])
 
   return (
-    <div
-      data-testid={`agent-card-${config.id}`}
-      className={`relative overflow-hidden rounded-[22px] border border-white/10 bg-white/[0.04] p-5 backdrop-blur-md ring-0 transition-all ${
-        isActive ? `ring-1 ${accentRing} pulse-ring` : ''
-      }`}
-    >
-      <div className="absolute -top-16 -right-10 h-40 w-40 rounded-full bg-white/[0.03] blur-3xl" aria-hidden />
-      <header className="relative flex items-start justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div
-            className={`flex h-11 w-11 items-center justify-center rounded-2xl text-lg font-black ${accentBg}`}
-          >
-            {config.icon}
+    <Card data-testid={`agent-card-${config.id}`} className={status === 'active' ? 'border-primary/30 shadow-sm shadow-primary/10' : undefined}>
+      <CardHeader className="gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className={`flex h-11 w-11 items-center justify-center rounded-xl border text-sm font-semibold ${accentStyle}`}>
+              {config.icon}
+            </div>
+            <div>
+              <CardTitle className="text-base">{config.name}</CardTitle>
+              <CardDescription className="mt-1 text-xs leading-5">{config.role}</CardDescription>
+            </div>
+          </div>
+          <Badge variant={STATUS_VARIANT[status]}>{STATUS_LABEL[status]}</Badge>
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4 text-sm">
+        <dl className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <dt className="text-xs uppercase tracking-[0.16em] text-muted-foreground">Model</dt>
+            <dd className="mt-1 font-medium text-foreground">{config.model}</dd>
           </div>
           <div>
-            <h3 className="text-base font-semibold tracking-tight text-white">{config.name}</h3>
-            <p className="mt-0.5 text-[11px] uppercase tracking-[0.18em] text-zinc-400">
-              {config.role}
-            </p>
+            <dt className="text-xs uppercase tracking-[0.16em] text-muted-foreground">Started</dt>
+            <dd className="mt-1 font-medium text-foreground">{relativeTime(startedAt)}</dd>
           </div>
+          <div>
+            <dt className="text-xs uppercase tracking-[0.16em] text-muted-foreground">Finished</dt>
+            <dd className="mt-1 font-medium text-foreground">{relativeTime(completedAt)}</dd>
+          </div>
+        </dl>
+        <div className="rounded-lg border bg-muted/20 p-3">
+          <div className="text-xs uppercase tracking-[0.16em] text-muted-foreground">Latest log</div>
+          <div className="mt-2 break-words font-mono text-xs text-foreground">{lastLog}</div>
         </div>
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${STATUS_STYLE[status]}`}
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              isActive ? `${accentDot} animate-pulse` : 'bg-current opacity-60'
-            }`}
-            aria-hidden
-          />
-          {STATUS_LABEL[status]}
-        </span>
-      </header>
-
-      <div className="relative mt-4 space-y-2.5 text-[12.5px] leading-relaxed">
-        <div className="flex items-center justify-between text-zinc-300">
-          <span className="text-zinc-500">model</span>
-          <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-zinc-200">
-            {config.model}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-zinc-300">
-          <span className="text-zinc-500">started</span>
-          <span className="font-mono text-[11px] text-zinc-200">{relativeTime(startedAt)}</span>
-        </div>
-        <div className="flex items-center justify-between text-zinc-300">
-          <span className="text-zinc-500">finished</span>
-          <span className="font-mono text-[11px] text-zinc-200">
-            {status === 'done' ? relativeTime(completedAt) : relativeTime(completedAt)}
-          </span>
-        </div>
-      </div>
-
-      <div className="relative mt-4 rounded-xl border border-white/10 bg-black/30 p-3 font-mono text-[11.5px] leading-snug text-zinc-200">
-        <div className="mb-1 text-[10px] uppercase tracking-wider text-zinc-500">latest log</div>
-        <div className="truncate">{lastLog}</div>
-      </div>
-
-      {outputSummary ? (
-        <div className="relative mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3 text-[12px] leading-relaxed text-zinc-100">
-          <div className="mb-1 text-[10px] uppercase tracking-wider text-zinc-500">output</div>
-          {outputSummary}
-        </div>
-      ) : null}
-    </div>
+        {outputSummary ? (
+          <div className="rounded-lg border bg-background p-3">
+            <div className="text-xs uppercase tracking-[0.16em] text-muted-foreground">Output</div>
+            <div className="mt-2 text-sm leading-6 text-foreground">{outputSummary}</div>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -200,18 +156,18 @@ function summarizePayload(event: JobEvent): string {
   const keys = Object.keys(payload as Record<string, unknown>)
   if (keys.length === 0) return ''
   const nice: Record<string, unknown> = {}
-  for (const k of keys) {
-    const v = (payload as Record<string, unknown>)[k]
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      nice[k] = v
-    } else if (Array.isArray(v)) {
-      nice[k] = `[${v.length} items]`
+  for (const key of keys) {
+    const value = (payload as Record<string, unknown>)[key]
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      nice[key] = value
+    } else if (Array.isArray(value)) {
+      nice[key] = `[${value.length} items]`
     } else {
-      nice[k] = '{…}'
+      nice[key] = '{...}'
     }
   }
   return Object.entries(nice)
     .slice(0, 3)
-    .map(([k, v]) => `${k}=${String(v).slice(0, 40)}`)
-    .join(' · ')
+    .map(([key, value]) => `${key}=${String(value).slice(0, 40)}`)
+    .join(' | ')
 }

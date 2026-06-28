@@ -1,26 +1,24 @@
-import type { Metadata } from "next";
-import { Inter } from "next/font/google";
-import "./globals.css";
+import type { Metadata } from "next"
+import { Geist } from "next/font/google"
 
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800", "900"],
-});
+import "./globals.css"
+import { Toaster } from "@/components/ui/sonner"
+import { cn } from "@/lib/utils"
+
+const geist = Geist({ subsets: ["latin"], variable: "--font-sans" })
 
 export const metadata: Metadata = {
-  title: "ThreeStatement Auto — Linked Model Builder",
-  description: "Multi-agent pipeline that builds auditable three-statement financial models from SEC filings.",
-};
+  title: "Three-Statement Model",
+  description: "Build a filing-backed three-statement model, review outputs, adjust assumptions, and export the workbook.",
+}
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${inter.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="en" className={cn("h-full antialiased", geist.variable)}>
+      <body className="min-h-full">
+        {children}
+        <Toaster position="top-right" richColors />
+      </body>
     </html>
-  );
+  )
 }

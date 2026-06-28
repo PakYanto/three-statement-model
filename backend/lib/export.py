@@ -158,6 +158,8 @@ def export_model(model: dict[str, Any], output_path: Path) -> None:
     formula_font = Font(color="000000")
     input_font = Font(color="1F4E78")
 
+    _add_cover(wb, model, years, header_font, header_fill)
+
     for sheet_name, rows in _SHEET_SPECS.items():
         ws = wb.create_sheet(title=sheet_name)
         ws.cell(row=1, column=1, value="Line Item")
@@ -198,16 +200,148 @@ def export_model(model: dict[str, Any], output_path: Path) -> None:
             ws.column_dimensions[get_column_letter(col_idx)].width = 18
 
     _add_qc_report(wb, model, years, header_font, header_fill)
+    _add_issue_log(wb, model, header_font, header_fill)
+    _add_reconciliation_bridge(wb, model, years, header_font, header_fill)
+    _add_source_gaps(wb, model, header_font, header_fill)
+    _add_model_checks(wb, model, header_font, header_fill)
+    _add_forecast(wb, model, header_font, header_fill)
+    _add_sources(wb, model, header_font, header_fill)
     wb.save(output_path)
+
+
+def _write_header(ws: Any, row: int, labels: list[str], header_font: Font, header_fill: PatternFill) -> None:
+    for col_idx, label in enumerate(labels, start=1):
+        cell = ws.cell(row=row, column=col_idx, value=label)
+        cell.font = header_font
+        cell.fill = header_fill
+
+
+def _add_cover(wb: Workbook, model: dict[str, Any], years: list[str], header_font: Font, header_fill: PatternFill) -> None:
+    ws = wb.create_sheet(title="Cover", index=0)
+    source_basis = model.get("source_basis", {}) if isinstance(model.get("source_basis"), dict) else {}
+    quality = model.get("quality", {}) if isinstance(model.get("quality"), dict) else {}
+    warnings = model.get("warnings", []) if isinstance(model.get("warnings"), list) else []
+
+    ws.cell(row=1, column=1, value="Three-Statement Model Summary")
+    ws.cell(row=1, column=1).font = Font(bold=True, size=16, color="1F4E78")
+
+    largest = quality.get("largest_unreconciled_difference") if isinstance(quality.get("largest_unreconciled_difference"), dict) else {}
+    largest_label = "n/a"
+    if largest.get("absolute_value") is not None:
+        largest_label = f"{largest.get('check')} | {largest.get('year')} | {largest.get('value')}"
+
+    rows = [
+        ("Company", model.get("company") or "Unknown"),
+        ("Ticker", model.get("ticker") or "Unknown"),
+        ("CIK", model.get("cik") or "n/a"),
+        ("Fiscal Years", ", ".join(years)),
+        ("Source", source_basis.get("source") or "SEC EDGAR companyfacts (XBRL us-gaap)"),
+        ("Units", source_basis.get("units") or "USD (actual dollars, not thousands)"),
+        ("Generated At", source_basis.get("generated_at") or "n/a"),
+        ("Model Basis", source_basis.get("status") or "historical_screen_only"),
+        ("Model Status", quality.get("model_status") or "completed"),
+        ("Calculation Integrity", quality.get("calculation_integrity") or "unknown"),
+        ("Decision Readiness", quality.get("decision_readiness") or "screen-grade"),
+        ("Use Case", quality.get("use_case") or "Screen-grade historical model"),
+        ("Critical Issues", quality.get("critical_issue_count", 0)),
+        ("Largest Unreconciled Difference", largest_label),
+        ("Market Data", source_basis.get("market_data_status") or "not_connected"),
+        ("Consensus", source_basis.get("consensus_status") or "not_connected"),
+    ]
+
+    for idx, (label, value) in enumerate(rows, start=3):
+        ws.cell(row=idx, column=1, value=label).font = Font(bold=True)
+        ws.cell(row=idx, column=2, value=value)
+
+    warning_start = len(rows) + 5
+    _write_header(ws, warning_start, ["Warnings / Evidence Gaps"], header_font, header_fill)
+    if warnings:
+        for idx, warning in enumerate(warnings, start=warning_start + 1):
+            ws.cell(row=idx, column=1, value=warning)
+    else:
+        ws.cell(row=warning_start + 1, column=1, value="No warnings recorded.")
+
+    map_start = warning_start + max(len(warnings), 1) + 3
+    _write_header(ws, map_start, ["Workbook Map", "Purpose"], header_font, header_fill)
+    map_rows = [
+        ("Income Statement", "Historical IS lines and formulas"),
+        ("Balance Sheet", "Historical BS lines and identity check"),
+        ("Cash Flow", "Cash flow statement and cash reconciliation"),
+        ("Assumptions", "Historical margins and operating ratios"),
+        ("QC Report", "Calculation integrity and readiness checks"),
+        ("Issue Log", "Risk-ranked model issues and remediation"),
+        ("Reconciliation Bridge", "Balance sheet and cash bridge by year"),
+        ("Source Gaps", "Missing required sources and taxonomy gaps"),
+        ("Model Checks", "Reader-facing diagnostic status summary"),
+        ("Forecast", "User-adjusted forecast from assumption panel"),
+        ("Sources", "Source labels, availability, and workbook citation references"),
+    ]
+    for idx, (sheet, purpose) in enumerate(map_rows, start=map_start + 1):
+        ws.cell(row=idx, column=1, value=sheet)
+        ws.cell(row=idx, column=2, value=purpose)
+
+    ws.column_dimensions["A"].width = 30
+    ws.column_dimensions["B"].width = 90
+    ws.freeze_panes = "A3"
+
+
+def _add_sources(wb: Workbook, model: dict[str, Any], header_font: Font, header_fill: PatternFill) -> None:
+    ws = wb.create_sheet(title="Sources")
+    source_basis = model.get("source_basis", {}) if isinstance(model.get("source_basis"), dict) else {}
+    availability = model.get("data_availability", {}) if isinstance(model.get("data_availability"), dict) else {}
+    citations = model.get("model_citations", []) if isinstance(model.get("model_citations"), list) else []
+
+    _write_header(ws, 1, ["Line Item", "Status", "Source Label", "Present Years", "Missing Years"], header_font, header_fill)
+    row = 2
+    for line_item, entry in availability.items():
+        if not isinstance(entry, dict):
+            continue
+        ws.cell(row=row, column=1, value=line_item)
+        ws.cell(row=row, column=2, value=entry.get("status"))
+        ws.cell(row=row, column=3, value=entry.get("source_label"))
+        ws.cell(row=row, column=4, value=", ".join(str(y) for y in entry.get("present_years", [])))
+        ws.cell(row=row, column=5, value=", ".join(str(y) for y in entry.get("missing_years", [])))
+        row += 1
+
+    row += 2
+    _write_header(ws, row, ["Citation ID", "Source Label", "Description", "Workbook Sheet", "Workbook Range"], header_font, header_fill)
+    row += 1
+    for citation in citations:
+        if not isinstance(citation, dict):
+            continue
+        ws.cell(row=row, column=1, value=citation.get("id"))
+        ws.cell(row=row, column=2, value=citation.get("source_label"))
+        ws.cell(row=row, column=3, value=citation.get("description"))
+        ws.cell(row=row, column=4, value=citation.get("workbook_sheet"))
+        ws.cell(row=row, column=5, value=citation.get("workbook_range"))
+        row += 1
+
+    row += 2
+    _write_header(ws, row, ["Source Basis", "Value"], header_font, header_fill)
+    row += 1
+    for key, value in source_basis.items():
+        ws.cell(row=row, column=1, value=key)
+        ws.cell(row=row, column=2, value=str(value))
+        row += 1
+
+    widths = {"A": 28, "B": 20, "C": 22, "D": 30, "E": 30}
+    for col, width in widths.items():
+        ws.column_dimensions[col].width = width
 
 
 def _add_qc_report(wb: Workbook, model: dict[str, Any], years: list[str], header_font: Font, header_fill: PatternFill) -> None:
     ws = wb.create_sheet(title="QC Report")
-    checks = model.get("checks", {})
-    verdict = "PASS" if checks.get("balance_sheet_check_pass") and checks.get("cash_reconciliation_pass") else "REVISE"
+    checks = model.get("checks", {}) if isinstance(model.get("checks"), dict) else {}
+    quality = model.get("quality", {}) if isinstance(model.get("quality"), dict) else {}
+    quality_checks = quality.get("checks") or checks.get("quality_checks") or []
+    critical_count = quality.get("critical_issue_count") or len(quality.get("critical_issues") or [])
+    verdict = "PASS" if checks.get("balance_sheet_check_pass") and checks.get("cash_reconciliation_pass") else "CRITICAL ISSUES"
 
     rows = [
-        ("Verdict", verdict),
+        ("Mechanical Verdict", verdict),
+        ("Critical Issues", critical_count),
+        ("Calculation Integrity", quality.get("calculation_integrity") or checks.get("calculation_integrity") or "unknown"),
+        ("Decision Readiness", quality.get("decision_readiness") or checks.get("decision_readiness") or "screen-grade"),
         ("Company", model.get("company")),
         ("Ticker", model.get("ticker")),
         ("Balance Sheet Check", str(checks.get("balance_sheet_check_pass", False))),
@@ -215,29 +349,197 @@ def _add_qc_report(wb: Workbook, model: dict[str, Any], years: list[str], header
         ("Formula Audit", "Workbook contains linked formulas for derived IS, BS, CFS, Assumptions, and checks."),
     ]
 
-    ws.cell(row=1, column=1, value="QC Item")
-    ws.cell(row=1, column=2, value="Result")
-    for cell in ws[1]:
-        cell.font = header_font
-        cell.fill = header_fill
-
+    _write_header(ws, 1, ["QC Item", "Result"], header_font, header_fill)
     for idx, (label, value) in enumerate(rows, start=2):
         ws.cell(row=idx, column=1, value=label)
         ws.cell(row=idx, column=2, value=value)
 
     start_row = len(rows) + 4
-    ws.cell(row=start_row, column=1, value="Year")
-    ws.cell(row=start_row, column=2, value="BS Error")
-    ws.cell(row=start_row, column=3, value="Cash Error")
-    for cell in ws[start_row]:
-        cell.font = header_font
-        cell.fill = header_fill
-
+    _write_header(ws, start_row, ["Year", "BS Error", "Cash Error"], header_font, header_fill)
     for idx, year in enumerate(years, start=start_row + 1):
         ws.cell(row=idx, column=1, value=int(year))
         ws.cell(row=idx, column=2, value=checks.get("balance_sheet", {}).get(year))
         ws.cell(row=idx, column=3, value=checks.get("cash_reconciliation", {}).get(year))
 
-    ws.column_dimensions["A"].width = 28
-    ws.column_dimensions["B"].width = 42
-    ws.column_dimensions["C"].width = 18
+    checks_start = start_row + len(years) + 3
+    _write_header(
+        ws,
+        checks_start,
+        ["Check ID", "Label", "Status", "Severity", "Materiality", "Detail", "Remediation"],
+        header_font,
+        header_fill,
+    )
+    row = checks_start + 1
+    for item in quality_checks:
+        if not isinstance(item, dict):
+            continue
+        ws.cell(row=row, column=1, value=item.get("id"))
+        ws.cell(row=row, column=2, value=item.get("label"))
+        ws.cell(row=row, column=3, value=item.get("status"))
+        ws.cell(row=row, column=4, value=item.get("severity"))
+        ws.cell(row=row, column=5, value=item.get("materiality"))
+        ws.cell(row=row, column=6, value=item.get("detail"))
+        ws.cell(row=row, column=7, value=item.get("remediation"))
+        row += 1
+
+    widths = {"A": 28, "B": 34, "C": 20, "D": 16, "E": 34, "F": 70, "G": 70}
+    for col, width in widths.items():
+        ws.column_dimensions[col].width = width
+
+
+def _quality_checks(model: dict[str, Any]) -> list[dict[str, Any]]:
+    checks = model.get("checks", {}) if isinstance(model.get("checks"), dict) else {}
+    quality = model.get("quality", {}) if isinstance(model.get("quality"), dict) else {}
+    items = quality.get("checks") or checks.get("quality_checks") or []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _add_issue_log(wb: Workbook, model: dict[str, Any], header_font: Font, header_fill: PatternFill) -> None:
+    ws = wb.create_sheet(title="Issue Log")
+    _write_header(ws, 1, ["Severity", "Check", "Status", "Decision Impact", "Detail", "Recommended Fix"], header_font, header_fill)
+    row = 2
+    for item in _quality_checks(model):
+        if item.get("status") == "pass":
+            continue
+        decision_impact = "Blocks decision use" if item.get("severity") == "critical" else "Evidence gap to review"
+        ws.cell(row=row, column=1, value=item.get("severity"))
+        ws.cell(row=row, column=2, value=item.get("label") or item.get("id"))
+        ws.cell(row=row, column=3, value=item.get("status"))
+        ws.cell(row=row, column=4, value=decision_impact)
+        ws.cell(row=row, column=5, value=item.get("detail"))
+        ws.cell(row=row, column=6, value=item.get("remediation"))
+        row += 1
+    if row == 2:
+        ws.cell(row=row, column=1, value="No non-pass checks recorded.")
+    for col, width in {"A": 16, "B": 30, "C": 18, "D": 28, "E": 72, "F": 72}.items():
+        ws.column_dimensions[col].width = width
+
+
+def _add_reconciliation_bridge(wb: Workbook, model: dict[str, Any], years: list[str], header_font: Font, header_fill: PatternFill) -> None:
+    ws = wb.create_sheet(title="Reconciliation Bridge")
+    bridges = model.get("reconciliation_bridge", {}) if isinstance(model.get("reconciliation_bridge"), dict) else {}
+    bs = bridges.get("balance_sheet_identity", {}) if isinstance(bridges.get("balance_sheet_identity"), dict) else {}
+    cash = bridges.get("cash_reconciliation", {}) if isinstance(bridges.get("cash_reconciliation"), dict) else {}
+
+    _write_header(ws, 1, ["Balance Sheet Identity", *years], header_font, header_fill)
+    bs_rows = [
+        ("Total Assets", "total_assets"),
+        ("Total Liabilities", "total_liabilities"),
+        ("Equity", "equity"),
+        ("Assets - Liabilities - Equity", "assets_less_liabilities_and_equity"),
+    ]
+    for row_idx, (label, key) in enumerate(bs_rows, start=2):
+        ws.cell(row=row_idx, column=1, value=label)
+        for col_idx, year in enumerate(years, start=2):
+            ws.cell(row=row_idx, column=col_idx, value=(bs.get(year) or {}).get(key))
+
+    start = len(bs_rows) + 5
+    _write_header(ws, start, ["Cash Reconciliation", *years], header_font, header_fill)
+    cash_rows = [
+        ("Beginning Cash", "beginning_cash"),
+        ("Operating Cash Flow", "operating_cash_flow"),
+        ("Investing Cash Flow", "investing_cash_flow"),
+        ("Financing Cash Flow", "financing_cash_flow"),
+        ("FX / Other", "fx_or_other"),
+        ("Reported Change in Cash", "reported_change_in_cash"),
+        ("Expected Ending Cash", "expected_ending_cash"),
+        ("Ending Cash", "ending_cash"),
+        ("Cash Reconciliation Error", "cash_reconciliation_error"),
+    ]
+    for row_idx, (label, key) in enumerate(cash_rows, start=start + 1):
+        ws.cell(row=row_idx, column=1, value=label)
+        for col_idx, year in enumerate(years, start=2):
+            ws.cell(row=row_idx, column=col_idx, value=(cash.get(year) or {}).get(key))
+
+    ws.column_dimensions["A"].width = 34
+    for col_idx in range(2, len(years) + 2):
+        ws.column_dimensions[get_column_letter(col_idx)].width = 18
+
+
+def _add_source_gaps(wb: Workbook, model: dict[str, Any], header_font: Font, header_fill: PatternFill) -> None:
+    ws = wb.create_sheet(title="Source Gaps")
+    gaps = model.get("source_gaps") if isinstance(model.get("source_gaps"), list) else []
+    _write_header(ws, 1, ["Line Item", "Reason", "Evidence Label", "Present Years", "Missing Years", "Note"], header_font, header_fill)
+    row = 2
+    for gap in gaps:
+        if not isinstance(gap, dict):
+            continue
+        ws.cell(row=row, column=1, value=gap.get("line_item"))
+        ws.cell(row=row, column=2, value=gap.get("reason"))
+        ws.cell(row=row, column=3, value=gap.get("evidence_label"))
+        ws.cell(row=row, column=4, value=", ".join(str(y) for y in gap.get("present_years", [])))
+        ws.cell(row=row, column=5, value=", ".join(str(y) for y in gap.get("missing_years", [])))
+        ws.cell(row=row, column=6, value=gap.get("note"))
+        row += 1
+    if row == 2:
+        ws.cell(row=row, column=1, value="No required source gaps recorded.")
+    for col, width in {"A": 28, "B": 36, "C": 24, "D": 28, "E": 28, "F": 72}.items():
+        ws.column_dimensions[col].width = width
+
+
+def _add_model_checks(wb: Workbook, model: dict[str, Any], header_font: Font, header_fill: PatternFill) -> None:
+    ws = wb.create_sheet(title="Model Checks")
+    quality = model.get("quality", {}) if isinstance(model.get("quality"), dict) else {}
+    largest = quality.get("largest_unreconciled_difference") if isinstance(quality.get("largest_unreconciled_difference"), dict) else {}
+    summary_rows = [
+        ("Calculation Integrity", quality.get("calculation_integrity") or "unknown"),
+        ("Decision Readiness", quality.get("decision_readiness") or "screen-grade"),
+        ("Critical Issues", quality.get("critical_issue_count", 0)),
+        ("Largest Unreconciled Difference", f"{largest.get('check')} | {largest.get('year')} | {largest.get('value')}" if largest.get("absolute_value") is not None else "n/a"),
+        ("Use Case", quality.get("use_case") or "Screen-grade historical model"),
+    ]
+    _write_header(ws, 1, ["Summary", "Result"], header_font, header_fill)
+    for row_idx, (label, value) in enumerate(summary_rows, start=2):
+        ws.cell(row=row_idx, column=1, value=label)
+        ws.cell(row=row_idx, column=2, value=value)
+
+    start = len(summary_rows) + 4
+    _write_header(ws, start, ["Check", "Status", "Severity", "Detail", "Remediation"], header_font, header_fill)
+    row = start + 1
+    for item in _quality_checks(model):
+        ws.cell(row=row, column=1, value=item.get("label") or item.get("id"))
+        ws.cell(row=row, column=2, value=item.get("status"))
+        ws.cell(row=row, column=3, value=item.get("severity"))
+        ws.cell(row=row, column=4, value=item.get("detail"))
+        ws.cell(row=row, column=5, value=item.get("remediation"))
+        row += 1
+    for col, width in {"A": 32, "B": 24, "C": 18, "D": 72, "E": 72}.items():
+        ws.column_dimensions[col].width = width
+
+
+def _add_forecast(wb: Workbook, model: dict[str, Any], header_font: Font, header_fill: PatternFill) -> None:
+    forecast = model.get("forecast") if isinstance(model.get("forecast"), dict) else None
+    if not forecast:
+        return
+    ws = wb.create_sheet(title="Forecast")
+    _write_header(ws, 1, ["Forecast Item", "Value"], header_font, header_fill)
+    rows = [
+        ("Forecast Year", forecast.get("year")),
+        ("Revenue", forecast.get("revenue")),
+        ("Gross Profit", forecast.get("gross_profit")),
+        ("Operating Income", forecast.get("operating_income")),
+        ("Tax", forecast.get("tax")),
+        ("Net Income", forecast.get("net_income")),
+        ("Operating Cash Flow", forecast.get("operating_cash_flow")),
+        ("Capital Expenditures", forecast.get("capex")),
+        ("Free Cash Flow", forecast.get("free_cash_flow")),
+        ("Ending Cash", forecast.get("ending_cash")),
+        ("Ending Debt", forecast.get("ending_debt")),
+        ("Historical Actuals Locked", str(forecast.get("historical_actuals_locked", True))),
+    ]
+    for idx, (label, value) in enumerate(rows, start=2):
+        ws.cell(row=idx, column=1, value=label)
+        ws.cell(row=idx, column=2, value=value)
+        if isinstance(value, (int, float)):
+            ws.cell(row=idx, column=2).number_format = "#,##0"
+
+    assumptions = model.get("assumption_overrides") if isinstance(model.get("assumption_overrides"), dict) else {}
+    start = len(rows) + 4
+    _write_header(ws, start, ["Assumption", "Value"], header_font, header_fill)
+    for idx, (key, value) in enumerate(assumptions.items(), start=start + 1):
+        ws.cell(row=idx, column=1, value=key.replace("_", " ").title())
+        ws.cell(row=idx, column=2, value=value)
+        if key.endswith(("margin", "rate", "pct", "growth")):
+            ws.cell(row=idx, column=2).number_format = "0.0%"
+    ws.column_dimensions["A"].width = 32
+    ws.column_dimensions["B"].width = 22
