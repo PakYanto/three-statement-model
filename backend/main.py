@@ -20,6 +20,8 @@ from typing import Any
 
 import os
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -84,6 +86,129 @@ class AssumptionRequest(BaseModel):
     capex_pct: float = Field(default=0.05, ge=0.0, le=1.0)
     cash_adjustment: float = Field(default=0.0)
     debt_adjustment: float = Field(default=0.0)
+
+
+BUILD_FAILURE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "service_unavailable": {
+        "status_code": 503,
+        "user_message": "The build service is temporarily unavailable. Please try again in a moment.",
+        "retryable": True,
+        "source": "backend",
+    },
+    "network_error": {
+        "status_code": 502,
+        "user_message": "We could not reach the filing source right now. Please try again shortly.",
+        "retryable": True,
+        "source": "public_filing",
+    },
+    "ticker_not_found": {
+        "status_code": 404,
+        "user_message": "We could not find that ticker in the public filing source. Check the symbol and try again.",
+        "retryable": False,
+        "source": "public_filing",
+    },
+    "source_timeout": {
+        "status_code": 504,
+        "user_message": "The filing source took too long to respond. Please try the build again.",
+        "retryable": True,
+        "source": "public_filing",
+    },
+    "unknown_failure": {
+        "status_code": 500,
+        "user_message": "The build failed unexpectedly. Please retry the build.",
+        "retryable": True,
+        "source": "backend",
+    },
+}
+
+
+def _build_failure_payload(
+    error_code: str,
+    *,
+    error: str | None = None,
+    user_message: str | None = None,
+    retryable: bool | None = None,
+    source: str | None = None,
+) -> dict[str, Any]:
+    template = BUILD_FAILURE_DEFAULTS.get(error_code, BUILD_FAILURE_DEFAULTS["unknown_failure"])
+    payload = {
+        "error_code": error_code if error_code in BUILD_FAILURE_DEFAULTS else "unknown_failure",
+        "user_message": user_message or template["user_message"],
+        "retryable": template["retryable"] if retryable is None else retryable,
+        "source": source or template["source"],
+    }
+    if error:
+        payload["error"] = error
+    return payload
+
+
+def _build_failure_response(error_code: str, **kwargs: Any) -> JSONResponse:
+    payload = _build_failure_payload(error_code, **kwargs)
+    status_code = BUILD_FAILURE_DEFAULTS.get(payload["error_code"], BUILD_FAILURE_DEFAULTS["unknown_failure"])["status_code"]
+    return JSONResponse(content=payload, status_code=status_code)
+
+
+def _failure_from_message(message: str | None) -> dict[str, Any]:
+    text = (message or "").strip()
+    lowered = text.lower()
+    if "ticker not found" in lowered:
+        return _build_failure_payload("ticker_not_found", error=text)
+    if "timed out" in lowered or "timeout" in lowered:
+        return _build_failure_payload("source_timeout", error=text)
+    if any(token in lowered for token in ("network", "connect", "connection", "dns", "name or service not known")):
+        return _build_failure_payload("network_error", error=text)
+    if "503" in lowered or "service unavailable" in lowered:
+        return _build_failure_payload("service_unavailable", error=text, source="public_filing")
+    return _build_failure_payload("unknown_failure", error=text or "build failed")
+
+
+def _failure_from_exception(exc: Exception) -> dict[str, Any]:
+    if isinstance(exc, httpx.TimeoutException):
+        return _build_failure_payload("source_timeout", error=str(exc), source="public_filing")
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code if exc.response is not None else None
+        if status_code in {500, 502, 503, 504}:
+            return _build_failure_payload("service_unavailable", error=str(exc), source="public_filing")
+        return _failure_from_message(str(exc))
+    if isinstance(exc, httpx.RequestError):
+        return _build_failure_payload("network_error", error=str(exc), source="public_filing")
+    if isinstance(exc, ValueError):
+        return _failure_from_message(str(exc))
+    return _build_failure_payload("unknown_failure", error=str(exc))
+
+
+def _normalize_failure_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+    payload = payload or {}
+    if {"error_code", "user_message", "retryable", "source"} <= set(payload):
+        return payload
+    if payload.get("error"):
+        inferred = _failure_from_message(str(payload.get("error")))
+        return inferred | payload
+    return _build_failure_payload("unknown_failure")
+
+
+def _normalize_job_event(item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("event") not in {"orchestrator.failed", "orchestrator.crashed"}:
+        return item
+    payload = item.get("payload")
+    normalized = _normalize_failure_payload(payload if isinstance(payload, dict) else {})
+    return item | {"payload": normalized}
+
+
+def _job_failure_payload(job_id: str, fallback_error: str | None = None) -> dict[str, Any]:
+    for item in reversed(JOB_STORE.events(job_id)):
+        if item.get("event") in {"orchestrator.failed", "orchestrator.crashed"}:
+            return _normalize_job_event(item)["payload"]
+    if fallback_error:
+        return _failure_from_message(fallback_error)
+    return _build_failure_payload("unknown_failure")
+
+
+def _record_job_failure(job_id: str, event_name: str, exc: Exception) -> dict[str, Any]:
+    failure = _failure_from_exception(exc)
+    JOB_STORE.update(job_id, status="failed", error=str(exc))
+    JOB_STORE.add_event(job_id, event_name, failure)
+    return failure
 
 
 def _extract_checks(model: dict[str, Any]) -> dict[str, Any]:
@@ -275,12 +400,10 @@ def _run_agent_graph(req: BuildRequest, job: Any) -> dict[str, Any]:
             build_model=build_model_for_ticker,
         )
     except ValueError as exc:
-        JOB_STORE.update(job.job_id, status="failed", error=str(exc))
-        JOB_STORE.add_event(job.job_id, "orchestrator.failed", {"error": str(exc)})
+        _record_job_failure(job.job_id, "orchestrator.failed", exc)
         raise
     except Exception as exc:  # noqa: BLE001
-        JOB_STORE.update(job.job_id, status="failed", error=str(exc))
-        JOB_STORE.add_event(job.job_id, "orchestrator.crashed", {"error": str(exc)})
+        _record_job_failure(job.job_id, "orchestrator.crashed", exc)
         raise
 
     checks = result.get("checks", {})
@@ -329,8 +452,9 @@ async def _run_job_async(req: BuildRequest) -> dict[str, Any]:
             # The agent graph itself logs orchestrator.crashed; this is the
             # belt-and-braces guard in case a future exception escapes the graph.
             try:
-                JOB_STORE.add_event(job.job_id, "orchestrator.crashed", {"error": str(exc)})
-                JOB_STORE.update(job.job_id, status="failed", error=str(exc))
+                current = JOB_STORE.get(job.job_id)
+                if current is None or current.status != "failed":
+                    _record_job_failure(job.job_id, "orchestrator.crashed", exc)
             except Exception:  # noqa: BLE001
                 logger.exception("failed to record crash for %s", job.job_id)
 
@@ -356,6 +480,7 @@ async def _stream_events(job_id: str, request: Request) -> Any:
     initial = JOB_STORE.events(job_id)
     cursor = 0
     for item in initial:
+        item = _normalize_job_event(item)
         cursor = max(cursor, item["id"])
         yield sse_format([item])
 
@@ -368,6 +493,7 @@ async def _stream_events(job_id: str, request: Request) -> Any:
             return
         new_events = JOB_STORE.events_after(job_id, cursor)
         if new_events:
+            new_events = [_normalize_job_event(item) for item in new_events]
             for item in new_events:
                 cursor = max(cursor, item["id"])
             yield sse_format(new_events)
@@ -383,6 +509,7 @@ async def _stream_events(job_id: str, request: Request) -> Any:
             # Drain anything that landed between the previous fetch and now.
             tail = JOB_STORE.events_after(job_id, cursor)
             if tail:
+                tail = [_normalize_job_event(item) for item in tail]
                 yield sse_format(tail)
             return
 
@@ -394,7 +521,10 @@ async def health() -> dict[str, str]:
 
 @app.post("/jobs")
 async def create_job(req: BuildRequest) -> JSONResponse:
-    payload = await _run_job_async(req)
+    try:
+        payload = await _run_job_async(req)
+    except Exception as exc:  # noqa: BLE001
+        return _build_failure_response("unknown_failure", error=str(exc))
     return JSONResponse(content=payload, status_code=202)
 
 
@@ -409,7 +539,10 @@ async def get_job(job_id: str) -> dict[str, Any]:
     job = JOB_STORE.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
-    return job.as_dict() | {"events": JOB_STORE.events(job_id)}
+    payload = job.as_dict()
+    if job.status == "failed":
+        payload["failure"] = _job_failure_payload(job_id, job.error)
+    return payload | {"events": [_normalize_job_event(item) for item in JOB_STORE.events(job_id)]}
 
 
 @app.get("/jobs/{job_id}/stream")
@@ -491,13 +624,16 @@ async def model_versions(job_id: str) -> dict[str, Any]:
 
 # Backward-compatible routes used by current frontend.
 @app.post("/api/models/build")
-async def build(req: BuildRequest) -> dict[str, Any]:
+async def build(req: BuildRequest) -> Any:
     """Legacy sync endpoint — kept so the existing UI keeps working unchanged.
 
     Internally it still kicks off the same async pipeline, but blocks until the
     build finishes so the response shape stays identical to the MVP behavior.
     """
-    payload = await _run_job_async(req)
+    try:
+        payload = await _run_job_async(req)
+    except Exception as exc:  # noqa: BLE001
+        return _build_failure_response("unknown_failure", error=str(exc))
     # Wait for the background task to land a terminal status before returning.
     loop = asyncio.get_event_loop()
     deadline = loop.time() + 120.0
@@ -508,7 +644,9 @@ async def build(req: BuildRequest) -> dict[str, Any]:
         await asyncio.sleep(0.1)
     final = JOB_STORE.get(payload["job_id"])
     if final is None or final.status not in TERMINAL_STATUSES:
-        raise HTTPException(status_code=504, detail="build timed out")
+        return _build_failure_response("source_timeout", error="build timed out", source="backend")
+    if final.status == "failed":
+        return _build_failure_response(**_job_failure_payload(final.job_id, final.error))
     artifact_dir = ARTIFACTS / final.job_id
     checks = _extract_checks(json.loads((artifact_dir / "model.json").read_text()))
     verdict = "PASS" if checks["balance_sheet_check_pass"] and checks["cash_reconciliation_pass"] else "CRITICAL_ISSUES"

@@ -23,7 +23,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 
-type Status = "idle" | "queued" | "running" | "completed" | "completed_with_critical_issues" | "needs_review" | "failed"
+type Status = "idle" | "checking_backend" | "queued" | "running" | "ready" | "failed" | "service_unavailable"
+type FailureCode = "service_unavailable" | "network_error" | "ticker_not_found" | "source_timeout" | "unknown_failure"
 type ModelPayload = Record<string, unknown>
 type AssumptionKey = "revenue_growth" | "gross_margin" | "operating_margin" | "tax_rate" | "ocf_margin" | "capex_pct" | "cash_adjustment" | "debt_adjustment"
 type Assumptions = Record<AssumptionKey, number>
@@ -44,6 +45,14 @@ type Summary = {
   source_gap_count?: number
 }
 
+type PublicFailure = {
+  errorCode: FailureCode
+  userMessage: string
+  retryable: boolean
+  source: string
+  detail: string | null
+}
+
 type State = {
   status: Status
   ticker: string
@@ -55,7 +64,7 @@ type State = {
   defaultAssumptions?: Assumptions
   versions: string[]
   activeVersion: string
-  error: string | null
+  failure: PublicFailure | null
   events: JobEvent[]
   applying: boolean
   modelLoading: boolean
@@ -88,7 +97,7 @@ const initialState: State = {
   status: "idle",
   ticker: "",
   years: 5,
-  error: null,
+  failure: null,
   events: [],
   versions: [],
   activeVersion: "base_model",
@@ -180,12 +189,60 @@ function deriveAgentViews(events: JobEvent[]): Record<AgentId, AgentView> {
   }
   return views
 }
-function friendlyError(raw: string): string {
+type FailurePayload = {
+  error_code?: unknown
+  user_message?: unknown
+  retryable?: unknown
+  source?: unknown
+  detail?: unknown
+  error?: unknown
+  message?: unknown
+}
+
+function failurePayload(value: unknown): FailurePayload | null {
+  if (!isObject(value)) return null
+  if (isObject(value.detail)) return value.detail as FailurePayload
+  return value as FailurePayload
+}
+
+function classifyFailureCode(raw: string, status?: number): FailureCode {
   const lower = raw.toLowerCase()
-  if (lower.includes("historicals must contain fiscal_years") || lower.includes("fiscal_years")) return "No annual filing history was available for this ticker. Try AAPL, MSFT, NVDA, or TSLA."
-  if (lower.includes("not found") || lower.includes("unknown")) return "This ticker could not be matched to a usable SEC company profile."
-  if (lower.includes("timed out") || lower.includes("timeout")) return "The filing request timed out. Try again in a moment."
-  return "The model could not be built. Open the internal run trace if you need the raw failure trail."
+  if (status !== undefined && status >= 500) return "service_unavailable"
+  if (lower.includes("failed to fetch") || lower.includes("network error") || lower.includes("network request failed")) return "network_error"
+  if (lower.includes("timed out") || lower.includes("timeout")) return "source_timeout"
+  if (lower.includes("ticker not found") || lower.includes("could not be matched") || lower.includes("no annual filing history") || lower.includes("fiscal_years")) return "ticker_not_found"
+  return "unknown_failure"
+}
+
+function normalizeFailure({ payload, raw, status, source }: { payload?: unknown; raw?: string | null; status?: number; source?: string }): PublicFailure {
+  const parsed = failurePayload(payload)
+  const detail = [
+    typeof parsed?.detail === "string" ? parsed.detail : null,
+    typeof parsed?.error === "string" ? parsed.error : null,
+    typeof parsed?.message === "string" ? parsed.message : null,
+    raw ?? null,
+  ].find(Boolean) ?? null
+  const errorCode = typeof parsed?.error_code === "string" ? parsed.error_code as FailureCode : classifyFailureCode(detail ?? "", status)
+  const defaultMessage = errorCode === "service_unavailable"
+    ? "The model service is unavailable right now. Try the build again in a moment."
+    : errorCode === "network_error"
+      ? "We could not reach the model service. Check the connection and try again."
+      : errorCode === "ticker_not_found"
+        ? "We could not find a usable SEC filing profile for this ticker. Edit the inputs and try another ticker."
+        : errorCode === "source_timeout"
+          ? "The filing source took too long to respond. Try the build again."
+          : "The model could not be built for this input. Try the build again or adjust the ticker."
+  return {
+    errorCode,
+    userMessage: typeof parsed?.user_message === "string" ? parsed.user_message : defaultMessage,
+    retryable: typeof parsed?.retryable === "boolean" ? parsed.retryable : errorCode !== "ticker_not_found",
+    source: typeof parsed?.source === "string" ? parsed.source : source ?? "backend",
+    detail,
+  }
+}
+
+function failureState(failure: PublicFailure): Extract<Status, "failed" | "service_unavailable"> {
+  return failure.errorCode === "service_unavailable" || failure.errorCode === "network_error" ? "service_unavailable" : "failed"
 }
 
 const aiStatus = (events: JobEvent[]) => {
@@ -304,17 +361,24 @@ function WorkspaceEmptyState() {
   )
 }
 
-function WorkspaceLoadingState({ ticker }: { ticker: string }) {
+function WorkspaceLoadingState({ ticker, status }: { ticker: string; status: Extract<Status, "checking_backend" | "queued" | "running"> }) {
+  const title = status === "checking_backend" ? `Checking ${ticker || "model"} service` : `Building ${ticker || "model"}`
+  const description = status === "checking_backend"
+    ? "Verifying backend readiness before the build starts."
+    : status === "queued"
+      ? "Dispatching the build request and preparing the workspace."
+      : "Reading filings, assembling statements, then running QC checks."
+
   return (
     <div className="flex flex-col gap-6">
-      <SectionCard title={`Building ${ticker || "model"}`} description="Reading filings, assembling statements, then running QC checks.">
+      <SectionCard title={title} description={description}>
         <div className="grid gap-3 md:grid-cols-3">
           <Skeleton className="h-24 rounded-xl" />
           <Skeleton className="h-24 rounded-xl" />
           <Skeleton className="h-24 rounded-xl" />
         </div>
       </SectionCard>
-      <SectionCard title="Executive summary" description="Summary panels will populate as soon as the model finishes loading.">
+      <SectionCard title="Executive summary" description="Summary panels will populate only after real model output is ready.">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           {Array.from({ length: 5 }).map((_, index) => <Skeleton key={index} className="h-28 rounded-xl" />)}
         </div>
@@ -323,6 +387,56 @@ function WorkspaceLoadingState({ ticker }: { ticker: string }) {
         <Skeleton className="h-80 rounded-xl" />
       </SectionCard>
     </div>
+  )
+}
+
+function FailurePanel({
+  failure,
+  ticker,
+  years,
+  hasDiagnostics,
+  onRetry,
+  onEditInputs,
+  onShowDiagnostics,
+}: {
+  failure: PublicFailure
+  ticker: string
+  years: number
+  hasDiagnostics: boolean
+  onRetry: () => void
+  onEditInputs: () => void
+  onShowDiagnostics: () => void
+}) {
+  const title = failure.errorCode === "service_unavailable" || failure.errorCode === "network_error" ? "Service unavailable" : "Build failed"
+  const retryButton = (
+    <Button type="button" onClick={onRetry} variant={failure.retryable ? "default" : "outline"}>
+      <RefreshCcwIcon data-icon="inline-start" />
+      Retry build
+    </Button>
+  )
+  const editButton = (
+    <Button type="button" onClick={onEditInputs} variant={failure.retryable ? "outline" : "default"}>
+      <SearchIcon data-icon="inline-start" />
+      Edit inputs
+    </Button>
+  )
+
+  return (
+    <Alert variant="destructive">
+      <AlertCircleIcon data-icon="inline-start" />
+      <AlertTitle>{title}</AlertTitle>
+      <AlertDescription>
+        <div className="flex flex-col gap-4">
+          <p>{failure.userMessage}</p>
+          <p className="text-sm">Inputs preserved: {ticker || "Ticker pending"} | {years} years.</p>
+          <div className="flex flex-wrap gap-2">
+            {failure.retryable ? retryButton : editButton}
+            {failure.retryable ? editButton : retryButton}
+            {hasDiagnostics ? <Button type="button" variant="outline" onClick={onShowDiagnostics}>View diagnostics</Button> : null}
+          </div>
+        </div>
+      </AlertDescription>
+    </Alert>
   )
 }
 
@@ -348,16 +462,55 @@ export function WorkspaceClient() {
   const tickerValid = TICKER_PATTERN.test(normalizedTicker)
   const yearsValid = Number.isFinite(state.years) && state.years >= 1 && state.years <= 10
   const formValid = tickerValid && yearsValid
-  const terminal = state.status === "completed" || state.status === "completed_with_critical_issues" || state.status === "needs_review"
   const showEmptyState = !queryTicker && !state.ticker && !state.summary && !state.body && state.status === "idle"
-  const showLoading = state.status === "queued" || state.status === "running" || (terminal && state.modelLoading && !state.summary)
-  const forecast = isObject(state.summary?.forecast) ? state.summary?.forecast as Record<string, unknown> : null
+  const showFailure = state.status === "failed" || state.status === "service_unavailable"
+  const showLoading = state.status === "checking_backend" || state.status === "queued" || state.status === "running"
+  const showReadyContent = state.status === "ready"
+  const loadingStatus: Extract<Status, "checking_backend" | "queued" | "running"> = state.status === "checking_backend" || state.status === "queued" || state.status === "running" ? state.status : "running"
+  const forecast = isObject(state.summary?.forecast) ? state.summary.forecast as Record<string, unknown> : null
   const executiveTitle = state.summary?.company ? `${state.summary.ticker} | ${state.summary.company}` : normalizedTicker ? `${normalizedTicker} | analyst workbench` : "Filing-backed analyst workbench"
-  const statusMessage = terminal ? `${state.summary?.status ?? state.status}.` : state.status === "running" || state.status === "queued" ? `Building ${normalizedTicker || "model"}.` : showEmptyState ? "Workspace idle." : "Workspace ready."
+  const statusMessage = state.status === "ready"
+    ? `Workspace ready for ${normalizedTicker || "model"}.`
+    : state.status === "checking_backend"
+      ? `Checking backend availability for ${normalizedTicker || "model"}.`
+      : state.status === "queued"
+        ? `Preparing ${normalizedTicker || "model"} build.`
+        : state.status === "running"
+          ? `Building ${normalizedTicker || "model"}.`
+          : state.status === "service_unavailable"
+            ? `The model service is unavailable for ${normalizedTicker || "model"}.`
+            : state.status === "failed"
+              ? `The build failed for ${normalizedTicker || "model"}.`
+              : "Workspace idle."
   const tickerError = touched.ticker && !tickerValid ? "Use 1-10 uppercase ticker characters. Dots and hyphens are allowed." : null
   const yearsError = touched.years && !yearsValid ? "Forecast horizon must stay between 1 and 10 years." : null
-  useEffect(() => () => { eventSourceRef.current?.close() }, [])
+  const hasDiagnostics = state.events.length > 0
 
+  const toPublicFailure = useCallback((error: unknown): PublicFailure => {
+    if (isObject(error) && typeof error.errorCode === "string" && typeof error.userMessage === "string" && typeof error.retryable === "boolean") {
+      return error as PublicFailure
+    }
+    if (error instanceof Error) return normalizeFailure({ raw: error.message })
+    return normalizeFailure({ raw: "Unknown failure" })
+  }, [])
+
+  const statusLabel = useCallback((status: Status) => {
+    if (status === "checking_backend") return "checking backend"
+    if (status === "service_unavailable") return "service unavailable"
+    return status.replace(/_/g, " ")
+  }, [])
+
+  const closeSource = useCallback((source?: EventSource | null) => {
+    source?.close()
+    if (!source || eventSourceRef.current === source) eventSourceRef.current = null
+  }, [])
+
+  useEffect(() => () => { closeSource(eventSourceRef.current) }, [closeSource])
+
+  const focusBuildParameters = useCallback(() => {
+    const target = document.getElementById("build-parameters")
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" })
+  }, [])
 
   const loadModelData = useCallback(async (jobId: string, version?: string, options?: { silentToast?: boolean; mode?: "default" | "version" }) => {
     setState((current) => ({ ...current, modelLoading: true, versionLoading: options?.mode === "version" }))
@@ -372,7 +525,7 @@ export function WorkspaceClient() {
       ])
       const jsons = await Promise.all(responses.map(async (response) => {
         const payload = await response.json().catch(() => null)
-        if (!response.ok) throw new Error(isObject(payload) && typeof payload.detail === "string" ? payload.detail : "Request failed")
+        if (!response.ok) throw normalizeFailure({ payload, status: response.status, raw: isObject(payload) && typeof payload.detail === "string" ? payload.detail : null })
         return payload
       }))
       const [modelJson, summaryJson, assumptionsJson, versionsJson] = jsons
@@ -381,39 +534,82 @@ export function WorkspaceClient() {
         : []
       setState((current) => ({
         ...current,
+        status: "ready",
         body: isObject(modelJson) ? modelJson : current.body,
         summary: isObject(summaryJson) ? summaryJson as Summary : current.summary,
         assumptions: toAssumptions(isObject(assumptionsJson) ? assumptionsJson.assumptions : null),
         defaultAssumptions: toAssumptions(isObject(assumptionsJson) ? assumptionsJson.defaults : null),
         versions: versionLabels,
         activeVersion: version || (isObject(summaryJson) && typeof summaryJson.version_label === "string" ? summaryJson.version_label : current.activeVersion),
-        error: null,
+        failure: null,
       }))
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Model data could not be loaded"
-      setState((current) => ({ ...current, error: message }))
+      const failure = toPublicFailure(error)
       if (!options?.silentToast) {
         toast.error(options?.mode === "version" ? "Version could not be loaded." : "Model data could not be loaded.", {
-          description: friendlyError(message),
+          description: failure.userMessage,
         })
       }
-      throw error
+      throw failure
     } finally {
       setState((current) => ({ ...current, modelLoading: false, versionLoading: false }))
     }
-  }, [])
+  }, [toPublicFailure])
+
+  const finalizeBuild = useCallback(async (jobId: string, source: EventSource) => {
+    try {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          await loadModelData(jobId, undefined, { silentToast: true })
+          return
+        } catch (error) {
+          const failure = toPublicFailure(error)
+          if (attempt < 5 && failure.errorCode === "unknown_failure") {
+            await new Promise((resolve) => window.setTimeout(resolve, 300))
+            continue
+          }
+          setState((current) => ({ ...current, status: failureState(failure), failure }))
+          return
+        }
+      }
+    } finally {
+      closeSource(source)
+    }
+  }, [closeSource, loadModelData, toPublicFailure])
+
+  const checkBackendReadiness = useCallback(async () => {
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 8000)
+    try {
+      const response = await fetch(`${apiBase()}/health`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) throw normalizeFailure({ payload, status: response.status, raw: isObject(payload) && typeof payload.detail === "string" ? payload.detail : null, source: "health" })
+    } catch (error) {
+      throw toPublicFailure(error)
+    } finally {
+      window.clearTimeout(timeout)
+    }
+  }, [toPublicFailure])
 
   const startBuild = useCallback(async (nextTickerArg?: string, nextYearsArg?: number) => {
     const nextTicker = (nextTickerArg ?? normalizedTicker).trim().toUpperCase()
     const nextYears = Math.max(1, Math.min(10, Number(nextYearsArg ?? state.years) || 5))
     if (!TICKER_PATTERN.test(nextTicker)) {
-      setState((prev) => ({ ...prev, error: "Ticker is required." }))
+      const failure = normalizeFailure({ raw: "Ticker is required." })
+      setState((prev) => ({ ...prev, status: failureState(failure), failure }))
       return
     }
-    eventSourceRef.current?.close()
+
+    closeSource(eventSourceRef.current)
     startTransition(() => router.replace(queryHref(nextTicker, nextYears, false)))
-    setState({ ...initialState, ticker: nextTicker, years: nextYears, status: "queued" })
+    setState({ ...initialState, ticker: nextTicker, years: nextYears, status: "checking_backend" })
+
     try {
+      await checkBackendReadiness()
+      setState((prev) => ({ ...prev, status: "queued", failure: null }))
       const response = await fetch(`${apiBase()}/jobs`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -421,66 +617,54 @@ export function WorkspaceClient() {
       })
       const dispatch = await response.json().catch(() => null)
       if (!response.ok || !isObject(dispatch) || typeof dispatch.job_id !== "string") {
-        const detail = isObject(dispatch) && typeof dispatch.detail === "string" ? dispatch.detail : "Request failed"
-        setState((prev) => ({ ...prev, status: "failed", error: detail }))
-        toast.error("Model build failed.", { description: friendlyError(detail) })
+        const failure = normalizeFailure({ payload: dispatch, status: response.status, raw: isObject(dispatch) && typeof dispatch.detail === "string" ? dispatch.detail : null })
+        setState((prev) => ({ ...prev, status: failureState(failure), failure }))
+        toast.error("Model build failed.", { description: failure.userMessage })
         return
       }
+
       const jobId = dispatch.job_id
-      setState((prev) => ({ ...prev, jobId, status: "queued" }))
+      setState((prev) => ({ ...prev, jobId, status: "queued", failure: null }))
       const streamPath = typeof dispatch.stream_url === "string" ? dispatch.stream_url : `/jobs/${jobId}/stream`
       const source = new EventSource(`${apiBase()}${streamPath}`)
+      let completionRequested = false
       eventSourceRef.current = source
+
       const handler = (rawEvent: MessageEvent) => {
         let parsed: unknown
         try { parsed = JSON.parse(rawEvent.data) } catch { return }
         if (!isJobEvent(parsed)) return
+
         setState((prev) => {
           const events = prev.events.some((event) => event.id === parsed.id) ? prev.events : [...prev.events, parsed]
           const next: State = { ...prev, events }
           if (parsed.event.endsWith(".started")) next.status = "running"
-          if (parsed.event === "orchestrator.completed") {
-            const payload = parsed.payload as Record<string, unknown>
-            next.status = payload.status === "completed_with_critical_issues" ? "completed_with_critical_issues" : payload.verdict === "PASS" ? "completed" : "completed_with_critical_issues"
-          }
           if (parsed.event === "orchestrator.failed" || parsed.event === "orchestrator.crashed") {
-            next.status = "failed"
-            next.error = typeof parsed.payload.error === "string" ? parsed.payload.error : "Model could not be built"
+            const failure = normalizeFailure({ payload: parsed.payload, raw: isObject(parsed.payload) && typeof parsed.payload.error === "string" ? parsed.payload.error : null, source: "orchestrator" })
+            next.status = failureState(failure)
+            next.failure = failure
           }
           return next
         })
+
+        if (parsed.event === "orchestrator.completed" && !completionRequested) {
+          completionRequested = true
+          void finalizeBuild(jobId, source)
+        }
+
+        if (parsed.event === "orchestrator.failed" || parsed.event === "orchestrator.crashed") {
+          closeSource(source)
+        }
       }
+
       ;["queued", "orchestrator.started", "orchestrator.reasoning_completed", "data_worker.started", "data_worker.completed", "data_worker.failed", "data_agent.crashed", "data_agent.reasoning_completed", "modeling_worker.started", "modeling_worker.completed", "modeling_worker.failed", "modeling_agent.crashed", "modeling_agent.reasoning_completed", "qc.completed", "qc_worker.failed", "qc_agent.crashed", "qc_agent.reasoning_completed", "orchestrator.completed", "orchestrator.failed", "orchestrator.crashed"].forEach((evt) => source.addEventListener(evt, handler as EventListener))
       source.onmessage = handler
-      const unwatch = setInterval(() => {
-        setState((prev) => {
-          if (prev.status === "completed" || prev.status === "completed_with_critical_issues" || prev.status === "needs_review") {
-            clearInterval(unwatch)
-            queueMicrotask(async () => {
-              try { await loadModelData(jobId, undefined, { silentToast: true }) }
-              catch (err) {
-                const message = err instanceof Error ? err.message : "Model fetch failed"
-                setState((current) => ({ ...current, error: message }))
-              } finally {
-                source.close()
-                if (eventSourceRef.current === source) eventSourceRef.current = null
-              }
-            })
-          }
-          if (prev.status === "failed") {
-            clearInterval(unwatch)
-            source.close()
-            if (eventSourceRef.current === source) eventSourceRef.current = null
-          }
-          return prev
-        })
-      }, 250)
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Network error"
-      setState((prev) => ({ ...prev, status: "failed", error: message }))
-      toast.error("Model build failed.", { description: friendlyError(message) })
+      const failure = toPublicFailure(error)
+      setState((prev) => ({ ...prev, status: failureState(failure), failure }))
+      toast.error("Model build failed.", { description: failure.userMessage })
     }
-  }, [loadModelData, normalizedTicker, router, state.years])
+  }, [checkBackendReadiness, closeSource, finalizeBuild, normalizedTicker, router, state.years, toPublicFailure])
 
   useEffect(() => {
     if (!autostart || !queryTicker || autostartAttemptedRef.current) return
@@ -499,13 +683,12 @@ export function WorkspaceClient() {
       })
       const payload = await response.json().catch(() => null)
       if (!response.ok || !isObject(payload) || typeof payload.version_label !== "string") {
-        throw new Error(isObject(payload) && typeof payload.detail === "string" ? payload.detail : "Recalculate failed")
+        throw normalizeFailure({ payload, status: response.status, raw: isObject(payload) && typeof payload.detail === "string" ? payload.detail : null })
       }
       await loadModelData(state.jobId, payload.version_label, { silentToast: true })
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Recalculate failed"
-      setState((prev) => ({ ...prev, error: message }))
-      toast.error("Assumptions could not be applied.", { description: friendlyError(message) })
+      const failure = toPublicFailure(error)
+      toast.error("Assumptions could not be applied.", { description: failure.userMessage })
     } finally {
       setState((prev) => ({ ...prev, applying: false }))
     }
@@ -543,91 +726,135 @@ export function WorkspaceClient() {
       setDownloading(false)
     }
   }
+
+  const headerDescription = state.summary?.company
+    ? `Forecast horizon ${state.years} years${state.summary.latest_year ? ` | latest FY ${state.summary.latest_year}` : ""}`
+    : state.status === "checking_backend"
+      ? "Verifying the model service before the build starts."
+      : state.status === "queued" || state.status === "running"
+        ? "The build is in progress. Public output will appear only when real data is ready."
+        : state.status === "service_unavailable"
+          ? "The public build could not reach the backend service."
+          : state.status === "failed"
+            ? "The build stopped before the first public result was ready."
+            : "Build the model, review core outputs, adjust assumptions, and export the workbook."
+
+  const sidebarPrimaryLabel = showLoading
+    ? "Building model..."
+    : showFailure
+      ? "Retry build"
+      : state.status === "ready"
+        ? "Rebuild model"
+        : "Open workbench"
+
+  const traceAction = hasDiagnostics ? (
+    <Sheet open={traceOpen} onOpenChange={setTraceOpen}>
+      <SheetTrigger asChild>
+        <Button variant="outline" size="sm">View diagnostics</Button>
+      </SheetTrigger>
+      <SheetContent side="right" className="w-full sm:max-w-2xl">
+        <SheetHeader className="border-b">
+          <SheetTitle>Internal run trace</SheetTitle>
+          <SheetDescription>Agent activity, event timeline, and pipeline trace stay out of the banker-facing default view.</SheetDescription>
+        </SheetHeader>
+        <ScrollArea className="flex-1">
+          <div className="flex flex-col gap-6 p-4">
+            <Alert>
+              <AlertTitle>AI review status</AlertTitle>
+              <AlertDescription>{aiStatus(state.events)}</AlertDescription>
+            </Alert>
+            <div className="grid gap-4 md:grid-cols-2">
+              {(["orchestrator", "data", "modeling", "qc"] as const).map((id) => (
+                <AgentCard
+                  key={id}
+                  config={AGENT_CONFIG[id]}
+                  status={agentViews[id].status}
+                  startedAt={agentViews[id].startedAt}
+                  completedAt={agentViews[id].completedAt}
+                  events={agentViews[id].events}
+                  outputSummary={agentViews[id].outputSummary}
+                />
+              ))}
+            </div>
+            <JobTimeline events={state.events} status={state.status} ticker={normalizedTicker || queryTicker || "pending"} jobId={state.jobId} />
+          </div>
+        </ScrollArea>
+      </SheetContent>
+    </Sheet>
+  ) : null
+
   return (
     <PageShell>
       <p className="sr-only" role="status" aria-live="polite">{statusMessage}</p>
       <SectionCard
         title={executiveTitle}
-        description={state.summary?.company ? `Forecast horizon ${state.years} years${state.summary.latest_year ? ` | latest FY ${state.summary.latest_year}` : ""}` : "Build the model, review core outputs, adjust assumptions, and export the workbook."}
+        description={headerDescription}
         actions={
           <>
-            {terminal && state.jobId ? <Button variant="outline" onClick={downloadWorkbook} disabled={downloading}>{downloading ? <Spinner /> : <DownloadIcon data-icon="inline-start" />}Download workbook</Button> : null}
-            <Sheet open={traceOpen} onOpenChange={setTraceOpen}>
-              <SheetTrigger asChild>
-                <Button variant="outline" size="sm" disabled={!state.events.length && !state.jobId}>View internal run trace</Button>
-              </SheetTrigger>
-              <SheetContent side="right" className="w-full sm:max-w-2xl">
-                <SheetHeader className="border-b">
-                  <SheetTitle>Internal run trace</SheetTitle>
-                  <SheetDescription>Agent activity, event timeline, and pipeline trace stay out of the banker-facing default view.</SheetDescription>
-                </SheetHeader>
-                <ScrollArea className="flex-1">
-                  <div className="flex flex-col gap-6 p-4">
-                    <Alert>
-                      <AlertTitle>AI review status</AlertTitle>
-                      <AlertDescription>{aiStatus(state.events)}</AlertDescription>
-                    </Alert>
-                    <div className="grid gap-4 md:grid-cols-2">
-                      {(["orchestrator", "data", "modeling", "qc"] as const).map((id) => (
-                        <AgentCard
-                          key={id}
-                          config={AGENT_CONFIG[id]}
-                          status={agentViews[id].status}
-                          startedAt={agentViews[id].startedAt}
-                          completedAt={agentViews[id].completedAt}
-                          events={agentViews[id].events}
-                          outputSummary={agentViews[id].outputSummary}
-                        />
-                      ))}
-                    </div>
-                    <JobTimeline events={state.events} status={state.status} ticker={normalizedTicker || queryTicker || "pending"} jobId={state.jobId} />
-                  </div>
-                </ScrollArea>
-              </SheetContent>
-            </Sheet>
+            {state.status === "ready" && state.jobId ? <Button variant="outline" onClick={downloadWorkbook} disabled={downloading}>{downloading ? <Spinner /> : <DownloadIcon data-icon="inline-start" />}Download workbook</Button> : null}
+            {traceAction}
           </>
         }
       >
-        <div className="flex flex-wrap gap-2">
-          <Badge variant={statusBadgeVariant(state.summary?.status ?? state.status)}>{state.summary?.status ?? state.status.replace(/_/g, " ")}</Badge>
-          <Badge variant={integrityBadgeVariant(state.summary?.calculation_integrity)}>{state.summary?.calculation_integrity ?? "pending"}</Badge>
-          {state.summary?.decision_readiness ? <Badge variant={integrityBadgeVariant(state.summary.decision_readiness)}>{state.summary.decision_readiness}</Badge> : null}
-        </div>
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-          <MetricCard label="Ticker" value={(state.summary?.ticker ?? normalizedTicker) || "-"} />
-          <MetricCard label="Forecast horizon" value={`${state.years} years`} />
-          <MetricCard label="Latest FY" value={String(state.summary?.latest_year ?? "-")} />
-          <MetricCard label="Forecast year" value={String((forecast?.year as string | undefined) ?? state.summary?.forecast_year ?? "-")} />
-          <MetricCard label="Active version" value={state.activeVersion} />
-        </div>
-        {forecast ? (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            <MetricCard label="Forecast revenue" value={fmt(forecast.revenue)} />
-            <MetricCard label="Forecast FCF" value={fmt(forecast.free_cash_flow)} />
-            <MetricCard label="Forecast ending cash" value={fmt(forecast.ending_cash)} />
+        {showReadyContent ? (
+          <>
+            <div className="flex flex-wrap gap-2">
+              <Badge variant={statusBadgeVariant(state.summary?.status ?? state.status)}>{state.summary?.status ?? statusLabel(state.status)}</Badge>
+              <Badge variant={integrityBadgeVariant(state.summary?.calculation_integrity)}>{state.summary?.calculation_integrity ?? "pending"}</Badge>
+              {state.summary?.decision_readiness ? <Badge variant={integrityBadgeVariant(state.summary.decision_readiness)}>{state.summary.decision_readiness}</Badge> : null}
+            </div>
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+              <MetricCard label="Ticker" value={(state.summary?.ticker ?? normalizedTicker) || "-"} />
+              <MetricCard label="Forecast horizon" value={`${state.years} years`} />
+              <MetricCard label="Latest FY" value={String(state.summary?.latest_year ?? "-")} />
+              <MetricCard label="Forecast year" value={String((forecast?.year as string | undefined) ?? state.summary?.forecast_year ?? "-")} />
+              <MetricCard label="Active version" value={state.activeVersion} />
+            </div>
+            {forecast ? (
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                <MetricCard label="Forecast revenue" value={fmt(forecast.revenue)} />
+                <MetricCard label="Forecast FCF" value={fmt(forecast.free_cash_flow)} />
+                <MetricCard label="Forecast ending cash" value={fmt(forecast.ending_cash)} />
+              </div>
+            ) : null}
+            {state.versions.length > 0 ? (
+              <Field className="max-w-64">
+                <FieldLabel htmlFor="model-version">Model version</FieldLabel>
+                <Select value={state.activeVersion} onValueChange={handleVersionChange} disabled={state.versionLoading}>
+                  <SelectTrigger id="model-version" aria-label="Model version">
+                    <SelectValue placeholder="Select version" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {state.versions.map((version) => <SelectItem key={version} value={version}>{version}</SelectItem>)}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {state.versionLoading ? <FieldDescription>Loading selected version...</FieldDescription> : null}
+              </Field>
+            ) : null}
+          </>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap gap-2">
+              <Badge variant={showFailure ? "destructive" : "outline"}>{statusLabel(state.status)}</Badge>
+              {(normalizedTicker || queryTicker) ? <Badge variant="outline">{normalizedTicker || queryTicker}</Badge> : null}
+              <Badge variant="outline">{state.years} years</Badge>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {showFailure
+                ? "Inputs are preserved below. Retry the build or edit the inputs before trying again."
+                : state.status === "idle"
+                  ? "Start with a ticker and forecast horizon to generate the first public model output."
+                  : "The workbench is waiting for verified backend output before showing model results."}
+            </p>
           </div>
-        ) : null}
-        {terminal && state.versions.length > 0 ? (
-          <Field className="max-w-64">
-            <FieldLabel htmlFor="model-version">Model version</FieldLabel>
-            <Select value={state.activeVersion} onValueChange={handleVersionChange} disabled={state.versionLoading}>
-              <SelectTrigger id="model-version" aria-label="Model version">
-                <SelectValue placeholder="Select version" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {state.versions.map((version) => <SelectItem key={version} value={version}>{version}</SelectItem>)}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            {state.versionLoading ? <FieldDescription>Loading selected version...</FieldDescription> : null}
-          </Field>
-        ) : null}
+        )}
       </SectionCard>
 
       <section className="grid gap-6 xl:grid-cols-[19rem_minmax(0,1fr)]">
         <aside className="flex flex-col gap-6">
-          <SectionCard title="Build parameters" description="Keep the first action simple: ticker, horizon, then open the model." contentClassName="gap-5">
+          <SectionCard id="build-parameters" title="Build parameters" description="Keep the first action simple: ticker, horizon, then open the model." contentClassName="gap-5">
             <form className="flex flex-col gap-5" onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setTouched({ ticker: true, years: true }); if (!formValid) return; void startBuild() }}>
               <FieldGroup>
                 <Field data-invalid={!!tickerError || undefined}>
@@ -641,13 +868,13 @@ export function WorkspaceClient() {
                     <InputGroupInput id="workspace-years" type="number" min={1} max={10} value={state.years} onBlur={() => setTouched((current) => ({ ...current, years: true }))} onChange={(event) => setState((prev) => ({ ...prev, years: Math.max(1, Math.min(10, Number(event.target.value) || 1)) }))} aria-invalid={!!yearsError} />
                     <InputGroupAddon align="inline-end"><InputGroupText>years</InputGroupText></InputGroupAddon>
                   </InputGroup>
-                  {yearsError ? <FieldDescription>{yearsError}</FieldDescription> : <FieldDescription>Horizon maps directly to the backend `years` input.</FieldDescription>}
+                  {yearsError ? <FieldDescription>{yearsError}</FieldDescription> : <FieldDescription>Choose between one and ten forecast years.</FieldDescription>}
                 </Field>
               </FieldGroup>
               <div className="flex flex-col gap-2">
-                <Button type="submit" disabled={!formValid || state.status === "queued" || state.status === "running"}>
-                  {state.status === "queued" || state.status === "running" ? <Spinner /> : terminal ? <RefreshCcwIcon data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
-                  {state.status === "queued" || state.status === "running" ? "Building model..." : terminal ? "Rebuild model" : "Open workbench"}
+                <Button type="submit" disabled={!formValid || showLoading}>
+                  {showLoading ? <Spinner /> : state.status === "ready" || showFailure ? <RefreshCcwIcon data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+                  {sidebarPrimaryLabel}
                 </Button>
                 <Button variant="outline" type="button" asChild>
                   <Link href="/">
@@ -658,14 +885,25 @@ export function WorkspaceClient() {
               </div>
             </form>
           </SectionCard>
-          {state.assumptions ? <AssumptionPanel assumptions={state.assumptions} onChange={(next) => setState((prev) => ({ ...prev, assumptions: next }))} onApply={applyAssumptions} onReset={() => setState((prev) => ({ ...prev, assumptions: prev.defaultAssumptions ?? initialAssumptions }))} applying={state.applying} /> : null}
+          {state.status === "ready" && state.assumptions ? <AssumptionPanel assumptions={state.assumptions} onChange={(next) => setState((prev) => ({ ...prev, assumptions: next }))} onApply={applyAssumptions} onReset={() => setState((prev) => ({ ...prev, assumptions: prev.defaultAssumptions ?? initialAssumptions }))} applying={state.applying} /> : null}
         </aside>
+
         <section className="flex min-w-0 flex-col gap-6">
+          {showFailure && state.failure ? (
+            <FailurePanel
+              failure={state.failure}
+              ticker={normalizedTicker || queryTicker}
+              years={state.years}
+              hasDiagnostics={hasDiagnostics}
+              onRetry={() => { void startBuild() }}
+              onEditInputs={focusBuildParameters}
+              onShowDiagnostics={() => setTraceOpen(true)}
+            />
+          ) : null}
           {showEmptyState ? <WorkspaceEmptyState /> : null}
-          {state.status === "failed" && state.error ? <Alert variant="destructive"><AlertCircleIcon data-icon="inline-start" /><AlertTitle>Build failed</AlertTitle><AlertDescription>{friendlyError(state.error)}</AlertDescription></Alert> : null}
-          {showLoading ? <WorkspaceLoadingState ticker={normalizedTicker || queryTicker} /> : null}
-          {!showLoading ? <SummaryPanel summary={state.summary} /> : null}
-          {!showLoading && state.body ? <ModelViewer initial={{ ok: true, body: state.body, paramsJobId: state.jobId }} /> : null}
+          {showLoading ? <WorkspaceLoadingState ticker={normalizedTicker || queryTicker} status={loadingStatus} /> : null}
+          {state.status === "ready" ? <SummaryPanel summary={state.summary} /> : null}
+          {state.status === "ready" && state.body ? <ModelViewer initial={{ ok: true, body: state.body, paramsJobId: state.jobId }} /> : null}
         </section>
       </section>
     </PageShell>

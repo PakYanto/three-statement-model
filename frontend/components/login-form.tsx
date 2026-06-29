@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import { ArrowRightIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group"
@@ -45,6 +45,7 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
         </CardHeader>
         <CardContent className="px-8 pb-9">
           <form
+            id="landing-login-form"
             className="flex flex-col gap-7"
             onSubmit={(event) => {
               event.preventDefault()
@@ -93,14 +94,18 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
                 {yearsError ? <FieldDescription>{yearsError}</FieldDescription> : null}
               </Field>
             </FieldGroup>
-            <Button type="submit" size="lg" className="h-11 w-full" disabled={!formValid || submitting}>
-              Open workbench
-              {submitting ? <Spinner /> : <ArrowRightIcon data-icon="inline-end" />}
-            </Button>
           </form>
         </CardContent>
+        <CardFooter className="flex-col items-stretch gap-3 px-8 py-5">
+          <CardDescription className="leading-6">
+            The build uses company filings and may take a moment.
+          </CardDescription>
+          <Button type="submit" form="landing-login-form" size="lg" className="h-11 w-full" disabled={!formValid || submitting}>
+            Open workbench
+            {submitting ? <Spinner /> : <ArrowRightIcon data-icon="inline-end" />}
+          </Button>
+        </CardFooter>
       </Card>
     </div>
   )
 }
-
