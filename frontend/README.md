@@ -50,9 +50,10 @@ npm run lint
 ```
 
 Current verification note: `npm run lint` passes cleanly with no warnings.
+
 ## Cloudflare deployment
 
-This frontend is on `Next.js 16`, so deploy it on `Cloudflare Workers` with the OpenNext adapter instead of the older `Pages + next-on-pages` flow.
+This frontend is exported as a static site, so the stable production path is `Cloudflare Pages`.
 
 1. Install dependencies:
 
@@ -67,17 +68,18 @@ npm install
 NEXT_PUBLIC_API_BASE_URL=https://<your-hugging-face-backend>
 ```
 
-3. Build and deploy:
+3. Build and deploy to the existing Pages project:
 
 ```bash
 npm run deploy
 ```
+
+The current project name is `three-statement-auto-pages` and `wrangler.jsonc` points Pages at the static export in `out/`.
 
 4. In the Hugging Face backend environment, allow the deployed frontend origin through `FRONTEND_URL` so CORS accepts the Cloudflare domain or custom domain.
 
 Notes:
 
 - `NEXT_PUBLIC_API_BASE_URL` is bundled into the frontend at build time, so set it before the deploy build runs.
-- `wrangler.jsonc` points Cloudflare at the OpenNext output in `.open-next/`.
 - If you deploy from the Cloudflare dashboard instead of local CLI, use `frontend` as the root directory for this repo.
-
+- The current public Pages URL is `https://three-statement-auto-pages.pages.dev`, while direct upload deployments also get a unique preview URL.
