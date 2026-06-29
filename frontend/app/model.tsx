@@ -1,5 +1,7 @@
 "use client"
 
+import type { ReactNode } from "react"
+
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -206,6 +208,15 @@ function downloadJson(filename: string, payload: unknown) {
   URL.revokeObjectURL(url)
 }
 
+function DetailDatum({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-muted/15 p-4 sm:p-5">
+      <div className="text-[0.72rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground/90">{label}</div>
+      <div className="text-sm font-medium leading-7 text-foreground [overflow-wrap:anywhere]">{value}</div>
+    </div>
+  )
+}
+
 function Overview({ data }: { data: ModelShape }) {
   const quality = data.quality ?? {}
   const source = data.source_basis ?? {}
@@ -213,28 +224,28 @@ function Overview({ data }: { data: ModelShape }) {
   const readiness = String(quality.decision_readiness ?? "screen-grade")
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+    <div className="flex flex-col gap-5 lg:gap-6">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4 lg:gap-5">
         <MetricCard label="Calculation integrity" value={calc} aside={<Badge variant={statusTone(calc)}>{calc}</Badge>} />
         <MetricCard label="Decision readiness" value={readiness} aside={<Badge variant={statusTone(readiness)}>{readiness}</Badge>} />
         <MetricCard label="Model basis" value={String(source.status ?? "historical_screen_only")} />
         <MetricCard label="Market data" value={String(source.market_data_status ?? "not_connected")} />
       </div>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <SectionCard title="Source basis" description="Model scope and evidence footing for the loaded statements.">
-          <div className="grid gap-4 text-sm md:grid-cols-2">
-            <div><div className="text-muted-foreground">Source</div><div className="mt-1 font-medium text-foreground">{String(source.source ?? "SEC EDGAR companyfacts (XBRL us-gaap)")}</div></div>
-            <div><div className="text-muted-foreground">Units</div><div className="mt-1 font-medium text-foreground">{String(source.units ?? "USD actual dollars")}</div></div>
-            <div><div className="text-muted-foreground">Generated</div><div className="mt-1 font-medium text-foreground">{String(source.generated_at ?? "n/a")}</div></div>
-            <div><div className="text-muted-foreground">Fiscal years</div><div className="mt-1 font-medium text-foreground">{data.fiscal_years.join(", ") || "-"}</div></div>
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_23rem]">
+        <SectionCard title="Source basis" description="Model scope and evidence footing for the loaded statements." contentClassName="gap-0">
+          <div className="grid gap-4 md:grid-cols-2 lg:gap-5">
+            <DetailDatum label="Source" value={String(source.source ?? "SEC EDGAR companyfacts (XBRL us-gaap)")} />
+            <DetailDatum label="Units" value={String(source.units ?? "USD actual dollars")} />
+            <DetailDatum label="Generated" value={String(source.generated_at ?? "n/a")} />
+            <DetailDatum label="Fiscal years" value={data.fiscal_years.join(", ") || "-"} />
           </div>
         </SectionCard>
         <SectionCard title="Coverage notes" description="What this output can and cannot support yet.">
           {data.warnings && data.warnings.length > 0 ? (
-            <Alert>
+            <Alert className="border-border/60 bg-muted/20">
               <AlertTitle>Evidence gaps</AlertTitle>
               <AlertDescription>
-                <ul className="mt-2 flex list-disc flex-col gap-1 pl-5">
+                <ul className="mt-3 flex list-disc flex-col gap-2 pl-5 text-sm leading-7">
                   {data.warnings.map((warning) => <li key={warning}>{warning}</li>)}
                 </ul>
               </AlertDescription>
@@ -272,7 +283,7 @@ function ChecksPanel({ data }: { data: ModelShape }) {
   ]
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5 lg:gap-6">
       <Alert variant={hasCriticalIssues ? "destructive" : "default"}>
         <AlertTitle>{hasCriticalIssues ? "Model generated, but not decision-ready yet." : "Model checks passed for screen-grade use."}</AlertTitle>
         <AlertDescription>
@@ -281,19 +292,19 @@ function ChecksPanel({ data }: { data: ModelShape }) {
             : "Calculation checks pass, while decision readiness still depends on source coverage and forecast assumptions."}
         </AlertDescription>
       </Alert>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4 lg:gap-5">
         <MetricCard label="Calculation integrity" value={calculationIntegrity} aside={<Badge variant={statusTone(calculationIntegrity)}>{calculationIntegrity}</Badge>} />
         <MetricCard label="Decision readiness" value={decisionReadiness} aside={<Badge variant={statusTone(decisionReadiness)}>{decisionReadiness}</Badge>} />
         <MetricCard label="Critical issues" value={String(criticalIssueCount)} />
         <MetricCard label="Largest unreconciled difference" value={largestText} />
       </div>
       <SectionCard title="Core mechanical checks" description="Unavailable checks remain evidence gaps. They are not treated as passes.">
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 md:grid-cols-2 lg:gap-5">
           {rows.map(([label, pass, detail]) => (
-            <div key={label} className="rounded-lg border bg-muted/20 p-4">
+            <div key={label} className="rounded-xl border border-border/60 bg-muted/20 p-4 sm:p-5">
               <Badge variant={pass ? "secondary" : "destructive"}>{pass ? "PASS" : "FAIL"}</Badge>
               <div className="mt-3 font-medium text-foreground">{label}</div>
-              <div className="mt-1 text-sm leading-6 text-muted-foreground">{detail}</div>
+              <div className="mt-2 text-sm leading-7 text-muted-foreground">{detail}</div>
             </div>
           ))}
         </div>
@@ -311,7 +322,7 @@ function ChecksPanel({ data }: { data: ModelShape }) {
         contentClassName="gap-0"
       >
         {checks.quality_checks.length > 0 ? (
-          <ScrollArea className="w-full whitespace-nowrap rounded-lg border">
+          <ScrollArea className="w-full whitespace-nowrap rounded-xl border border-border/60">
             <Table>
               <TableCaption className="sr-only">QC issue log for the loaded model version.</TableCaption>
               <TableHeader>
@@ -398,18 +409,18 @@ export default function ModelViewer({ initial }: { initial: { ok: boolean; body:
           <Badge variant={statusTone(readiness)}>{readiness}</Badge>
         </>
       }
-      contentClassName="gap-5"
+      contentClassName="gap-6"
     >
-      <Tabs defaultValue="overview" className="gap-5">
-        <TabsList variant="line" className="h-auto w-full flex-wrap justify-start border-b bg-transparent p-0">
+      <Tabs defaultValue="overview" className="gap-6">
+        <TabsList variant="line" className="h-auto w-full flex-wrap justify-start gap-1.5 border-b bg-transparent p-0 pb-2">
           {sections.map(({ key, label }) => (
-            <TabsTrigger key={key} value={key} className="h-10 flex-none rounded-none px-4">
+            <TabsTrigger key={key} value={key} className="h-10 flex-none px-4">
               {label}
             </TabsTrigger>
           ))}
         </TabsList>
         {sections.map(({ key }) => (
-          <TabsContent key={key} value={key} className="mt-0">
+          <TabsContent key={key} value={key} className="mt-0 pt-1">
             <PanelContent section={key} data={shapedData} />
           </TabsContent>
         ))}
@@ -417,4 +428,3 @@ export default function ModelViewer({ initial }: { initial: { ok: boolean; body:
     </SectionCard>
   )
 }
-

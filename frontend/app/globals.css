@@ -5,6 +5,7 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  color-scheme: light;
   --radius: 0.75rem;
   --background: oklch(0.985 0.004 255);
   --foreground: oklch(0.205 0.02 260);
@@ -37,6 +38,43 @@
   --sidebar-accent-foreground: oklch(0.24 0.02 260);
   --sidebar-border: oklch(0.91 0.008 255);
   --sidebar-ring: oklch(0.62 0.04 257);
+  --page-shell-background: radial-gradient(circle at top, color-mix(in srgb, var(--primary) 11%, transparent), transparent 29%), linear-gradient(180deg, oklch(0.995 0.002 255) 0%, var(--background) 44%, oklch(0.955 0.006 255) 100%);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.19 0.01 255);
+  --foreground: oklch(0.95 0.006 255);
+  --card: oklch(0.235 0.012 255);
+  --card-foreground: oklch(0.95 0.006 255);
+  --popover: oklch(0.235 0.012 255);
+  --popover-foreground: oklch(0.95 0.006 255);
+  --primary: oklch(0.78 0.05 250);
+  --primary-foreground: oklch(0.19 0.01 255);
+  --secondary: oklch(0.285 0.01 255);
+  --secondary-foreground: oklch(0.95 0.006 255);
+  --muted: oklch(0.27 0.01 255);
+  --muted-foreground: oklch(0.74 0.014 255);
+  --accent: oklch(0.305 0.012 255);
+  --accent-foreground: oklch(0.95 0.006 255);
+  --destructive: oklch(0.67 0.18 25);
+  --border: oklch(0.34 0.01 255);
+  --input: oklch(0.34 0.01 255);
+  --ring: oklch(0.69 0.04 250);
+  --chart-1: oklch(0.71 0.08 250);
+  --chart-2: oklch(0.68 0.08 215);
+  --chart-3: oklch(0.74 0.07 165);
+  --chart-4: oklch(0.76 0.08 92);
+  --chart-5: oklch(0.71 0.11 28);
+  --sidebar: oklch(0.2 0.012 255);
+  --sidebar-foreground: oklch(0.95 0.006 255);
+  --sidebar-primary: oklch(0.78 0.05 250);
+  --sidebar-primary-foreground: oklch(0.19 0.01 255);
+  --sidebar-accent: oklch(0.29 0.012 255);
+  --sidebar-accent-foreground: oklch(0.95 0.006 255);
+  --sidebar-border: oklch(0.34 0.01 255);
+  --sidebar-ring: oklch(0.69 0.04 250);
+  --page-shell-background: radial-gradient(circle at top, color-mix(in srgb, var(--primary) 18%, transparent), transparent 28%), linear-gradient(180deg, oklch(0.23 0.012 255) 0%, var(--background) 40%, oklch(0.17 0.01 255) 100%);
 }
 
 @theme inline {

@@ -16,26 +16,26 @@ type FinancialTableProps = {
 
 export function FinancialTable({ title, description, caption, fiscalYears, rowKeys, numbers, render }: FinancialTableProps) {
   return (
-    <SectionCard title={title} description={description} contentClassName="gap-0">
-      <ScrollArea className="w-full whitespace-nowrap rounded-lg border">
+    <SectionCard title={title} description={description} contentClassName="gap-1">
+      <ScrollArea className="w-full whitespace-nowrap rounded-xl border border-border/60 bg-card/70">
         <Table>
           <TableCaption className="sr-only">{caption}</TableCaption>
           <TableHeader>
             <TableRow>
-              <TableHead className="sticky left-0 bg-card px-3">Item</TableHead>
+              <TableHead className="sticky left-0 bg-card px-4 py-3">Item</TableHead>
               {fiscalYears.map((year) => (
-                <TableHead key={year} className="px-3">{year}</TableHead>
+                <TableHead key={year} className="px-4 py-3">{year}</TableHead>
               ))}
             </TableRow>
           </TableHeader>
           <TableBody>
             {rowKeys.map((key) => (
               <TableRow key={key}>
-                <TableCell className="sticky left-0 bg-card px-3 font-medium text-foreground">{key.replace(/_/g, " ")}</TableCell>
+                <TableCell className="sticky left-0 bg-card px-4 py-3 font-medium text-foreground">{key.replace(/_/g, " ")}</TableCell>
                 {fiscalYears.map((year) => {
                   const value = numbers?.[year]?.[key] ?? null
                   return (
-                    <TableCell key={year} className="px-3 tabular-nums text-foreground">
+                    <TableCell key={year} className="px-4 py-3 tabular-nums text-foreground">
                       {render(value, key)}
                     </TableCell>
                   )
